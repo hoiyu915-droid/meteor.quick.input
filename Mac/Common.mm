@@ -45,6 +45,10 @@ Counts &sharedCounts() {
     });
     return counts;
 }
+PhraseTrials &sharedTrials() {
+    static PhraseTrials pending;
+    return pending;
+}
 PhraseBook &sharedPhrases() {
     static PhraseBook words;
     static dispatch_once_t once;
@@ -59,7 +63,7 @@ PhraseBook &sharedPhrases() {
                ![data[0] isKindOfClass:NSNumber.class] || ![data[1] isKindOfClass:NSNumber.class]) continue;
             Phrase word{[parts[0] UTF8String],[parts[1] UTF8String],
                         [data[0] unsignedIntValue],[data[1] unsignedIntValue]};
-            if(SQDictionary().validPhrase(word)) words.emplace(item.UTF8String,word);
+            if(word.uses>=2 && SQDictionary().validPhrase(word)) words.emplace(item.UTF8String,word);
         }
     });
     return words;
@@ -73,7 +77,7 @@ PhraseBook &sharedPhrases() {
     if((self=[super init])) {
         _persist=persist;
         state=std::make_unique<Session>(SQDictionary(),persist?sharedCounts():_temporary,
-                                        persist?&sharedPhrases():nullptr);
+                                        persist?&sharedPhrases():nullptr,persist?&sharedTrials():nullptr);
         [self syncSettings];
     }
     return self;
@@ -88,6 +92,7 @@ PhraseBook &sharedPhrases() {
     state->missing=![ud boolForKey:@"DisableMissing"];
     state->extensions=![ud boolForKey:@"DisableExtensions"];
     state->learnPhrases=![ud boolForKey:@"DisablePhrases"];
+    if(!state->learnPhrases) state->clearTrials();
     state->mixed=![ud boolForKey:@"DisableMixed"];
 }
 - (void)saveSettings {
@@ -109,7 +114,7 @@ PhraseBook &sharedPhrases() {
 }
 - (void)removeKeys:(NSArray<NSString *> *)keys phrases:(BOOL)phrases {
     for(NSString *key in keys) {
-        if(phrases) state->phrases.erase(key.UTF8String);
+        if(phrases) state->forgetPhrase(key.UTF8String);
         else state->counts.erase(key.UTF8String);
     }
     state->breakSequence();
@@ -124,7 +129,7 @@ PhraseBook &sharedPhrases() {
     if(values.count) [prefs setObject:values forKey:@"ChoiceCounts"];
     else [prefs removeObjectForKey:@"ChoiceCounts"];
     NSMutableDictionary *words=[NSMutableDictionary dictionary];
-    for(const auto &p:state->phrases)
+    for(const auto &p:state->phrases) if(p.second.uses>=2)
         words[SQText(p.first)]=@[@(p.second.cuts),@(p.second.uses)];
     if(words.count) [prefs setObject:words forKey:@"PersonalPhrases"];
     else [prefs removeObjectForKey:@"PersonalPhrases"];
@@ -294,6 +299,10 @@ static void bevel(NSRect r,bool raised) {
     if(!s.choices.empty() && s.choices.front().kind==Kind::Literal)
         _header=[NSString stringWithFormat:@"%@    英文",SQText(s.raw)];
     _pages=s.pages() ? [NSString stringWithFormat:@"0 原文     %zu / %zu",s.page()+1,s.pages()] : @"";
+    if(s.punctuating()) {
+        _header=@"標點　　1 全形　　2 半形　　繼續打字即可確認";
+        _pages=@"Esc 取消";
+    }
     // The panel stays the same width across roots, words, short pages and
     // English runs. Only the screen's visible frame may reduce its width.
     _desiredWidth=_classic?698:620; _count=0;
@@ -324,6 +333,7 @@ static void bevel(NSRect r,bool raised) {
         if(c.kind==Kind::Extension) hint=[@"延伸字詞 · " stringByAppendingString:hint];
         if(c.kind==Kind::Personal) hint=[@"個人詞組 · " stringByAppendingString:hint];
         if(c.kind==Kind::Literal) hint=@"保留原文";
+        if(c.kind==Kind::Punctuation) hint=i==0?@"全形":(i==1?@"半形":@"其他標點");
         if(c.kind==Kind::Combined) hint=@"整段輸入";
         b.toolTip=[NSString stringWithFormat:@"%@　%@",b.caption,hint];
         [b setAccessibilityLabel:[NSString stringWithFormat:@"%zu %@，%@",i+1,b.caption,hint]];

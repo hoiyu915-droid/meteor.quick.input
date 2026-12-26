@@ -2,7 +2,7 @@
 <title>速成連打　使用說明</title>
 <style>
 body{color:#1c2e44;background:#f6f8fb;font:16px/1.75 -apple-system,BlinkMacSystemFont,sans-serif;margin:0 auto;max-width:760px;padding:2.5rem 5vw 6rem}h1{font-size:34px;letter-spacing:1px;margin:0 0 .4rem}h2{margin-top:2em;font-size:1.25em}kbd,code{font: .94em ui-monospace,Menlo,monospace;color:#0a466f;background:#e6eef6;border-radius:4px;padding:.15em .36em}table{border-collapse:collapse;width:100%;background:white}th,td{border:1px solid #d6e0e9;padding:9px 13px;text-align:left}th{background:#e9eff6}small,footer{color:#566b7e}a{color:#0c609a}b{color:#005d64}.bar{background:#f1f1f2;border:1px solid #d4d4d6;border-radius:12px;padding:7px 12px;color:#606064;font-size:13px}.bar div{padding:6px 0;color:#222;font-size:17px;word-spacing:4px}.bar span{background:#146edb;color:white;padding:4px 6px;border-radius:6px}</style>
-<small>macOS　·　繁體中文　·　1.2.0</small><h1>速成連打</h1>
+<small>macOS　·　繁體中文　·　1.2.1</small><h1>速成連打</h1>
 <p>用倉頡的首尾碼連續打字，詞與詞之間不用按空白。選了前半段，後半段會留在游標旁等你繼續選。</p>
 <div class="bar">yrdeqnjd　卜口木水手弓十木<div><span>1 這樣</span>　<b>2 調皮</b>　3 這樣打字　4 這　5 過　6 高　7 話　8 商　9 yrdeqnjd</div></div>
 <h2>安裝與切換</h2><p>如果選單列已有「速成連打」，直接切換就能使用。這份本機版本使用臨時簽署，尚未經 Apple 公證。在其他 Mac 開啟時，系統可能會阻擋。請保留原有安全設定。</p><p>打開「速成連打・試打與安裝」，按「安裝到這台 Mac」。安裝程式只會在目前帳號的 <code>~/Library/Input Methods/</code> 新增 <code>FlowQuick.app</code>。若 macOS 詢問是否允許啟用，請確認提示中的輸入法為「速成連打」。完成後，從選單列的輸入法選單選「速成連打」。若沒有顯示，可在「系統設定 → 鍵盤 → 文字輸入 → 編輯 → ＋ → 繁體中文」找「速成連打」，必要時登出帳號再登入。無須關閉 Mac 安全設定。</p>
@@ -25,12 +25,16 @@ body{color:#1c2e44;background:#f6f8fb;font:16px/1.75 -apple-system,BlinkMacSyste
 <tr><td>0、Shift＋Return</td><td>提交輸入的英文原文。英文縮寫或網址可用這個方式。</td></tr>
 <tr><td>反引號 <kbd>&#96;</kbd></td><td>在速成與英文直打之間切換。直打時可按 Esc 回到速成。要輸入數字、網址或整段英文，建議使用直打。</td></tr>
 <tr><td>Delete、Esc</td><td>退一碼，或取消未確認的輸入。已選好的字詞會保留。</td></tr>
-<tr><td>組字時按 , . ? !</td><td>確認組字，中文結尾自動配合全形標點。沒有組字時，按鍵由目前的 App 處理。</td></tr></table>
+<tr><td>標點鍵</td><td>1 選全形、2 選半形。直接繼續打字會確認反白的標點。按 Esc 或 Delete 取消。</td></tr></table>
+<h2>全形標點與括號</h2>
+<p>中文模式按逗號，第一項是「，」，第二項是「,」。不必先按數字，接着打下一個字就會用全形。還在組字時按標點，會先確認文字。英文直打及正在組字的英文結尾保留半形標點。</p>
+<p>按 <kbd>'</kbd>、<kbd>"</kbd>、<kbd>&lt;</kbd> 或 <kbd>&gt;</kbd> 可以挑選「」、『』、《》、〈〉等開、關符號。選取開引號後，選完文字再按同一鍵，對應的關引號會排第一。字碼中間的 <kbd>'</kbd> 仍用來分碼，例如 <code>a'b</code>。</p>
 <h2>漏碼和延伸字詞</h2>
 <p>候選數字下的小點代表近鍵或漏碼建議。反白時上排會顯示推斷的完整碼，也可以把滑鼠停在候選上查看。小加號代表延伸字詞，例如打 <code>on</code> 會看到「今天」或「今年」。可以繼續打完整碼，或直接按數字選詞。</p>
 <p>漏碼辨認從三個小寫字母開始，在詞庫中比對少一個字母的組合，能修正開頭、中間或末尾漏碼。兩個相連的詞也會嘗試補回其中一個詞漏掉的一碼。若有多種可能，建議位置會隨詞頻改變。近鍵和漏碼不會同時套用在同一個字詞上。英文及中英混打保留原文選項。</p>
 <h2>讓輸入法記住「挑字」</h2>
-<ol><li>輸入 <code>qojd</code>，在候選中找「挑」，按相應的數字。接著會保留 <code>jd</code>，再選「字」。</li><li>下一次輸入同一串碼，直接選新組合「挑字」，或再分開選「挑」和「字」。</li><li>選用兩次後再打 <code>qojd</code>，「挑字」會優先顯示。「提案」仍可選取。候選位置會隨使用紀錄改變，請看當頁數字。</li></ol>
+<ol><li>輸入 <code>qojd</code>，在候選中找「挑」，按相應的數字。接著會保留 <code>jd</code>，再選「字」。</li><li>再次輸入同一串碼，再分開選「挑」和「字」。首次選取的組合只暫存在記憶體，還不會加入候選或個人詞組清單。</li><li>選用兩次後再打 <code>qojd</code>，「挑字」會優先顯示。「提案」仍可選取。候選位置會隨使用紀錄改變，請看當頁數字。</li></ol>
+<p>若選完後立即按 Delete，這一次的詞組學習也會撤銷。關閉「學習個人詞組」或結束輸入法會清除未滿兩次的暫存。舊版只有一次的紀錄不會列為個人詞組。</p>
 <p>同一串輸入碼中相鄰選取的字詞可組成二至六字的個人詞組。若是兩次分開輸入，只有在十二秒內相鄰選取兩個單字才會連起來。輸入空格、標點、英文原文或取消組字會中斷連接。只看過而沒有選取的建議不會被記住。</p>
 <h2>單獨清除一個詞組</h2>
 <p>選用「速成連打」時，在 Mac 選單列的輸入法選單開啟「管理個人詞組與排序…」。</p>

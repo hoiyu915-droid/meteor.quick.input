@@ -97,7 +97,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     @try {
         if(!result.insert.empty()) [client insertText:SQText(result.insert) replacementRange:currentSelection];
         if(!_model->state->raw.empty()) {
-            NSString *mark=SQText(_model->state->raw);
+            NSString *mark=SQText(_model->state->marked());
             [client setMarkedText:mark selectionRange:NSMakeRange(mark.length,0) replacementRange:currentSelection];
             [self showForClient:client];
         } else {
@@ -118,13 +118,17 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     if(_changing || !event || event.type!=NSEventTypeKeyDown || !sender) return NO;
     const std::string key=SQKey(event);
-    if(key.empty()) { _model->state->breakSequence(); return NO; }
+    if(key.empty()) {
+        if(_model->state->punctuating()) [self commitComposition:sender];
+        _model->state->breakSequence();
+        return NO;
+    }
     const Result r=[_model input:key];
     if(!r.handled) return NO;
     [self apply:r to:sender];
     return YES;
 }
-- (id)composedString:(id)sender { return SQText(_model->state->raw); }
+- (id)composedString:(id)sender { return SQText(_model->state->marked()); }
 - (NSAttributedString *)originalString:(id)sender {
     return [[NSAttributedString alloc] initWithString:SQText(_model->state->raw)];
 }
@@ -173,7 +177,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
 - (void)changeMissing:(id)sender { _model->state->missing=!_model->state->missing; [self updateOptions]; }
 - (void)changeExtensions:(id)sender { _model->state->extensions=!_model->state->extensions; [self updateOptions]; }
 - (void)changePhrases:(id)sender {
-    _model->state->breakSequence();
+    _model->state->clearTrials();
     _model->state->learnPhrases=!_model->state->learnPhrases;
     [self updateOptions];
 }

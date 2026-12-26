@@ -15,4 +15,4 @@ with open(sys.argv[1],"wb") as f:
 PY
 clang++ -std=c++17 -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=12.0 Engine/Quick.cpp Mac/Common.mm Tests/persistence.mm -framework Cocoa -framework Carbon -o "$app/MacOS/Test"
 codesign -s - --timestamp=none "$sandbox/Test.app"
-for step in teach reload delete-rank verify; do "$app/MacOS/Test" "$step"; done
+for step in once teach reload delete-rank verify; do "$app/MacOS/Test" "$step"; done

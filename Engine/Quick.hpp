@@ -12,7 +12,7 @@
 namespace quick {
 using std::string;
 using Counts = std::unordered_map<string, unsigned>;
-enum class Kind { Match, Corrected, Missing, Extension, Combined, Literal, Personal };
+enum class Kind { Match, Corrected, Missing, Extension, Combined, Literal, Personal, Punctuation };
 
 struct Phrase {
     string code, text;
@@ -20,6 +20,8 @@ struct Phrase {
     unsigned uses = 0;
 };
 using PhraseBook = std::map<string,Phrase>;
+// First occurrences live only in memory, separately from learned vocabulary.
+using PhraseTrials = std::vector<string>;
 
 struct Choice {
     string text;
@@ -62,27 +64,37 @@ struct Result {
 
 class Session {
     PhraseBook temporary;
+    PhraseTrials temporaryTrials;
+    std::vector<std::pair<string,unsigned>> recent;
+    std::vector<string> closingMarks;
     Phrase previous, run;
     bool withinComposition = false;
     std::chrono::steady_clock::time_point lastSelection;
     bool learnSelection(const Choice &choice, bool remaining);
+    bool undoSelection();
+    void acceptMark(const string &text);
 public:
-    static constexpr size_t pageSize = 9, limit = 96, maxPhrases=2048;
+    static constexpr size_t pageSize = 9, limit = 96, maxPhrases=2048, maxTrials=512;
     const Dictionary &dict;
     Counts &counts;
     PhraseBook &phrases;
+    PhraseTrials &trials;
     bool correction = true, mixed = true, learning = true, latin = false, spaceSelectsFirst = false;
     bool missing = true, extensions = true, learnPhrases = true;
     string raw;
     std::vector<Choice> choices;
     size_t selected = 0;
-    Session(const Dictionary &d, Counts &c, PhraseBook *book=nullptr)
-        :dict(d),counts(c),phrases(book?*book:temporary) {}
+    Session(const Dictionary &d, Counts &c, PhraseBook *book=nullptr,PhraseTrials *pending=nullptr)
+        :dict(d),counts(c),phrases(book?*book:temporary),trials(pending?*pending:temporaryTrials) {}
     Session(const Session &)=delete;
     Session &operator=(const Session &)=delete;
     void refresh();
     void reset();
     void breakSequence();
+    void clearTrials();
+    void forgetPhrase(const string &id);
+    bool punctuating() const { return !choices.empty() && choices.front().kind==Kind::Punctuation; }
+    const string &marked() const { return punctuating()?choices[selected].text:raw; }
     size_t page() const { return selected/pageSize; }
     size_t pages() const { return (choices.size()+pageSize-1)/pageSize; }
     Result choose(size_t index);

@@ -77,8 +77,11 @@ int main() {
         EXPECT(chooseText(personal,"挑").insert=="挑");
         EXPECT(personal.raw=="jd");
         auto picked=chooseText(personal,"字");
-        EXPECT(picked.insert=="字" && picked.phrasesChanged && personal.raw.empty());
-        EXPECT(book.at("qojd|挑字").uses==unsigned(i));
+        EXPECT(picked.insert=="字" && picked.phrasesChanged==(i==2) && personal.raw.empty());
+        if(i==1) {
+            EXPECT(book.empty() && personal.trials.size()==1);
+            EXPECT(findChoice(d.suggest("qojd",adapted,true,true,true,true,&book),"挑字")==string::npos);
+        } else EXPECT(book.at("qojd|挑字").uses==2 && personal.trials.empty());
     }
     EXPECT(book.size()==1);
     EXPECT(d.validPhrase(book.at("qojd|挑字")));
@@ -98,8 +101,10 @@ int main() {
     type(again,"qojd"); EXPECT(again.choices.front().text=="提案");
     chooseText(again,"挑"); chooseText(again,"字"); EXPECT(book.at("qojd|挑字").uses==3);
     again.learnPhrases=true;
-    type(again,"hi"); chooseText(again,"我"); type(again,"ao"); chooseText(again,"是");
-    EXPECT(book.count("hiao|我是")==1);
+    for(int i=1;i<=2;++i) {
+        type(again,"hi"); chooseText(again,"我"); type(again,"ao"); chooseText(again,"是");
+        EXPECT(book.count("hiao|我是")==size_t(i==2));
+    }
     type(again,"qo"); chooseText(again,"挑"); again.key(" "); type(again,"jd"); chooseText(again,"字");
     EXPECT(book.at("qojd|挑字").uses==3);
     again.reset(); type(again,"qo"); chooseText(again,"挑"); type(again,"jd"); chooseText(again,"字");
@@ -110,6 +115,25 @@ int main() {
     type(again,"qojd"); EXPECT(again.choices.front().text=="提案"); again.key("esc");
     type(again,"onmkMac"); again.key("1"); type(again,"hello"); again.key("0");
     EXPECT(book.size()==1);
+    PhraseBook legacy{{"qojd|挑字",{"qojd","挑字",10,1}}};
+    EXPECT(findChoice(d.suggest("qojd",{},true,true,true,true,&legacy),"挑字")==string::npos);
+    PhraseBook fresh;
+    PhraseTrials pending;
+    Session other(d,adapted,&fresh,&pending);
+    auto separate=[&](Session &run) {
+        type(run,"qojd"); chooseText(run,"挑"); return chooseText(run,"字");
+    };
+    EXPECT(!separate(other).phrasesChanged && fresh.empty() && pending.size()==1);
+    EXPECT(!other.key("delete").handled && pending.empty());
+    EXPECT(!separate(other).phrasesChanged && pending.size()==1);
+    Session anotherClient(d,adapted,&fresh,&pending);
+    EXPECT(separate(anotherClient).phrasesChanged && fresh.size()==1 && pending.empty());
+    auto undo=anotherClient.key("delete");
+    EXPECT(!undo.handled && undo.phrasesChanged && fresh.empty() && pending.size()==1);
+    anotherClient.clearTrials();
+    EXPECT(!separate(anotherClient).phrasesChanged && fresh.empty());
+    anotherClient.reset(); anotherClient.forgetPhrase("qojd|挑字");
+    EXPECT(pending.empty() && fresh.empty());
     Counts counts; Session s(d,counts);
     type(s,"yrdeqnjd"); EXPECT(s.key("1").insert=="這樣"); EXPECT(s.raw=="qnjd");
     EXPECT(s.key("return").insert=="打字"); EXPECT(s.raw.empty());
@@ -129,9 +153,36 @@ int main() {
     type(s,"onmk"); EXPECT(s.key("delete").handled); EXPECT(s.raw=="onm");
     s.key("k"); EXPECT(s.key("0").insert=="onmk");
     type(s,"Hello"); EXPECT(s.key(" ").insert=="Hello ");
-    type(s,"onmk"); EXPECT(s.key(",").insert=="今天，");
-    type(s,"yrdeqnjd"); EXPECT(s.key(".").insert=="這樣打字。");
-    type(s,"Mac"); EXPECT(s.key(".").insert=="Mac.");
+    type(s,"onmk"); EXPECT(s.key(",").insert=="今天" && s.marked()=="，");
+    EXPECT(s.punctuating() && s.choices[1].text==",");
+    EXPECT(s.key("h").insert=="，" && s.raw=="h");
+    type(s,"iao"); EXPECT(s.key("1").insert=="我是");
+    EXPECT(s.key(",").handled && s.marked()=="，"); EXPECT(s.key("2").insert==",");
+    type(s,"yrdeqnjd"); EXPECT(s.key(".").insert=="這樣打字" && s.marked()=="。");
+    EXPECT(s.key("return").insert=="。");
+    type(s,"a'b"); EXPECT(s.key("1").insert=="日月");
+    EXPECT(s.key("'").handled && s.marked()=="「");
+    EXPECT(s.key("o").insert=="「"); type(s,"nmk"); EXPECT(s.key("1").insert=="今天");
+    EXPECT(s.key("'").handled && s.marked()=="」"); EXPECT(s.key("1").insert=="」");
+    EXPECT(s.key("\"").handled && s.marked()=="『");
+    EXPECT(s.key("\"").insert=="『" && s.marked()=="』"); EXPECT(s.finish().insert=="』");
+    EXPECT(s.key("<").handled && s.marked()=="《"); EXPECT(s.choose(3).insert=="〈");
+    EXPECT(s.key(">").handled && s.marked()=="〉"); EXPECT(s.key("1").insert=="〉");
+    EXPECT(s.key("!").handled && s.marked()=="！"); EXPECT(s.key("delete").cancelled && s.raw.empty());
+    EXPECT(s.key(".").handled && s.key("right").handled && s.marked()=="."); EXPECT(s.key("return").insert==".");
+    EXPECT(s.key(";").handled && s.key("esc").cancelled && !s.punctuating());
+    EXPECT(s.key("?").handled && s.key("7").insert=="？7");
+    EXPECT(s.key(".").handled && s.key("0").insert==".");
+    EXPECT(s.key(",").handled && s.key(" ").insert=="，");
+    for(char ch:string("!@#$%^&*()_-+=[]{};:'\"<>.,?/\\|~")) {
+        string key(1,ch);
+        EXPECT(s.key(key).handled && s.punctuating() && s.choices.size()<=9);
+        EXPECT(s.marked()!=key && s.choices[1].text==key);
+        auto pick=s.key("2");
+        EXPECT(pick.insert==key && !pick.phrasesChanged && pick.learn.empty() && s.raw.empty());
+    }
+    type(s,"Mac"); EXPECT(s.key(".").insert=="Mac." && s.raw.empty());
+    s.key("`"); EXPECT(!s.key(",").handled && !s.punctuating()); s.key("esc");
     EXPECT(!s.key(" ").handled);
     EXPECT(s.key("`").handled); EXPECT(!s.key("h").handled); EXPECT(s.key("esc").handled);
     EXPECT(!s.latin); EXPECT(!s.key("9").handled);

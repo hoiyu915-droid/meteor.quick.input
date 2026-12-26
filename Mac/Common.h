@@ -4,7 +4,7 @@
 #include <memory>
 #define SQ_BUNDLE @"local.flowquick.inputmethod.FlowQuick"
 #define SQ_MODE @"local.flowquick.inputmethod.FlowQuick.Quick"
-#define SQ_VERSION @"1.2.0"
+#define SQ_VERSION @"1.2.1"
 #define SQ_FILE @"FlowQuick.app"
 static inline NSString *SQText(const std::string &text) {
     return [NSString stringWithUTF8String:text.c_str()] ?: @"";

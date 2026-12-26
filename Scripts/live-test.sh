@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ ( "${1:-}" != --interactive && "${1:-}" != --phrases ) || "$#" != 1 ]]; then
-    echo '用法　Scripts/live-test.sh --interactive 或 --phrases' >&2
+if [[ ( "${1:-}" != --interactive && "${1:-}" != --phrases && "${1:-}" != --punctuation && "${1:-}" != --quotes ) || "$#" != 1 ]]; then
+    echo '用法　Scripts/live-test.sh --interactive、--phrases、--punctuation 或 --quotes' >&2
     exit 2
 fi
 export LC_ALL=en_US.UTF-8

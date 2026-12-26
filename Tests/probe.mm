@@ -11,10 +11,13 @@
 @end
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        if(argc!=2 || (strcmp(argv[1],"--interactive") && strcmp(argv[1],"--phrases"))) {
-            fprintf(stderr,"Usage: Scripts/live-test.sh --interactive | --phrases\n"); return 2;
+        NSDictionary *targets=@{@"--interactive":@"今天Mac這樣打字", @"--phrases":@"挑字挑字挑字",
+            @"--punctuation":@"今天，我是,《日月》", @"--quotes":@"「日月」『今天』"};
+        NSString *expected=argc==2?targets[[NSString stringWithUTF8String:argv[1]]]:nil;
+        if(!expected) {
+            fprintf(stderr,"Usage: Scripts/live-test.sh --interactive | --phrases | --punctuation | --quotes\n");
+            return 2;
         }
-        NSString *expected=!strcmp(argv[1],"--phrases")?@"挑字挑字挑字":@"今天Mac這樣打字";
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];

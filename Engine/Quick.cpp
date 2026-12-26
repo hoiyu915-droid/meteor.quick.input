@@ -148,7 +148,7 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
     const auto &s=keys.clean;
     const size_t n=s.size();
     if(n==0 || n>Session::limit) return {{input,input.size(),Kind::Literal,"",input,0,0}};
-    vector<Choice> first, shortKeys, approximate, output, learned, tentative;
+    vector<Choice> first, shortKeys, approximate, output, learned;
     vector<Path> path(n+1);
     path[n].value = 0;
     const string folded=lowercase(s);
@@ -184,12 +184,11 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
             const string key=s.substr(pos,len);
             const uint32_t req=keys.required(pos,len);
             custom(key,[&](const Phrase &p) {
-                if((p.cuts&req)!=req) return;
+                if(p.uses<2 || (p.cuts&req)!=req) return;
                 const double weight=log1p(double(p.uses));
-                if(p.uses>=2) extend(len,p.text,-2.6+min(2.0,weight),false);
-                if(!pos && (p.uses>=2 || len==n)) {
-                    auto &dest=p.uses>=2?learned:tentative;
-                    dest.push_back({p.text,keys.end[len],Kind::Personal,key+"|"+p.text,
+                extend(len,p.text,-2.6+min(2.0,weight),false);
+                if(!pos) {
+                    learned.push_back({p.text,keys.end[len],Kind::Personal,key+"|"+p.text,
                                     key,weight+len*.6+(len==n?6:0),countBits(p.cuts),p.cuts});
                 }
             });
@@ -240,7 +239,6 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
     stable_sort(first.begin(),first.end(),better);
     stable_sort(shortKeys.begin(),shortKeys.end(),better);
     stable_sort(learned.begin(),learned.end(),better);
-    stable_sort(tentative.begin(),tentative.end(),better);
     const bool hasExactWord=any_of(first.begin(),first.end(),[&](const auto &c) { return c.used==input.size(); });
     const bool englishWord=mixed && n>=3 && s==input &&
         (english.count(folded) || (!hasExactWord && systemEnglish.count(folded)));
@@ -407,7 +405,6 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
             add(shortKeys.front());
         }
         for(size_t i=0;i<min<size_t>(2,first.size());++i) add(first[i]);
-        offer(tentative,1,4);
         for(const auto &c:shortKeys) {
             if(output.size()>=(n==2 && !extraWords.empty()?7u:9u)) break;
             if(c.used==input.size()) add(c);
@@ -424,7 +421,6 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
             if(i>0 && first[i].score < first[0].score-8.0) break;
             add(first[i]);
         }
-        if(!output.empty()) offer(tentative,1,4);
         // When a prefix and a full result differ, the prefix consumes only
         // its own keystrokes. The caller will keep composing the suffix.
         const bool preferRepair=best.hasStandaloneRoot && !missingWords.empty() && best.steps>=3;
@@ -446,7 +442,6 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
         for(const auto &c:shortKeys) {
             if(output.size()>=8) break;
             if(c.used>=2 || keys.cut[1]) add(c);
-            if(!output.empty()) offer(tentative,1,4);
         }
     }
     // Guarantee a raw English option. 0 or Shift-Return always inserts it,
@@ -456,26 +451,106 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
     } else add(literal);
     for(const auto &c:first) add(c);
     for(const auto &c:learned) add(c);
-    for(const auto &c:tentative) add(c);
     for(const auto &c:approximate) add(c);
     offer(missingWords,12,output.size()+12);
     offer(extraChars,9,output.size()+9);
     offer(extraWords,8,output.size()+8);
     for(const auto &c:shortKeys) add(c);
-    if(best.chinese && !best.latin) add(combined);
+    if(!hasExactWord && best.chinese && !best.latin) add(combined);
     return output;
+}
+
+namespace {
+// The first slot is the usual Chinese form. Slot 2 always preserves the
+// physical key. Matching open and close signs stay together on the same page.
+const unordered_map<string,vector<string>> symbols={
+    {",",{"，",",","、","「","」","『","』","（","）"}},
+    {".",{"。",".","．","…","⋯","・"}},
+    {"?",{"？","?"}}, {"!",{"！","!"}}, {":",{"：",":"}}, {";",{"；",";"}},
+    {"'",{"「","'","」","『","』","‘","’","“","”"}},
+    {"\"",{"『","\"","』","「","」","“","”","‘","’"}},
+    {"<",{"《","<","》","〈","〉","「","」","【","】"}},
+    {">",{"》",">","《","〉","〈","」","「","】","【"}},
+    {"[",{"「","[","」","『","』","【","】","〔","〕"}},
+    {"]",{"」","]","「","』","『","】","【","〕","〔"}},
+    {"{",{"『","{","』","「","」","｛","｝","【","】"}},
+    {"}",{"』","}","『","」","「","｝","｛","】","【"}},
+    {"(",{"（","(","）","【","】","〔","〕","［","］"}},
+    {")",{"）",")","（","】","【","〕","〔","］","［"}},
+    {"/",{"／","/","、"}}, {"\\",{"、","\\","＼"}}, {"|",{"｜","|"}},
+    {"-",{"－","-","—","–","……","——"}}, {"_",{"＿","_"}}, {"+",{"＋","+","±"}},
+    {"=",{"＝","=","≠","≈"}}, {"~",{"～","~"}}, {"@",{"＠","@"}}, {"#",{"＃","#"}},
+    {"$",{"＄","$","￥","€","£"}}, {"%",{"％","%","‰"}}, {"^",{"＾","^"}},
+    {"&",{"＆","&"}}, {"*",{"＊","*","×","※"}}
+};
+const unordered_map<string,string> pairs={
+    {"「","」"},{"『","』"},{"‘","’"},{"“","”"},{"《","》"},{"〈","〉"},
+    {"【","】"},{"（","）"},{"〔","〕"},{"［","］"},{"｛","｝"}
+};
+}
+void Session::acceptMark(const string &text) {
+    // Only track brackets chosen here. Never inspect surrounding app text.
+    if(!closingMarks.empty() && closingMarks.back()==text) closingMarks.pop_back();
+    else if(auto open=pairs.find(text);open!=pairs.end()) {
+        if(closingMarks.size()>=16) closingMarks.erase(closingMarks.begin());
+        closingMarks.push_back(open->second);
+    }
 }
 
 void Session::refresh() {
     static const Counts empty;
     selected=0;
+    if(auto it=symbols.find(raw);it!=symbols.end()) {
+        choices.clear();
+        for(const auto &text:it->second) choices.push_back({text,1,Kind::Punctuation,"",raw});
+        // The same quote key can both open and close. Keep half-width at 2.
+        if(!closingMarks.empty() && (raw=="'" || raw=="\"" || raw==">" || raw=="<")) {
+            auto close=find_if(choices.begin(),choices.end(),[&](const Choice &c){
+                return c.text==closingMarks.back();
+            });
+            if(close!=choices.end() && ((raw==">" || raw=="<") ? (close->text=="》" || close->text=="〉") :
+               (close->text=="」" || close->text=="』" || close->text=="’" || close->text=="”")))
+                iter_swap(choices.begin(),close);
+        }
+        return;
+    }
     choices=dict.suggest(raw,learning?counts:empty,correction,mixed,missing,extensions,
                          learnPhrases?&phrases:nullptr);
 }
 void Session::breakSequence() {
     previous={}; run={}; withinComposition=false;
 }
-void Session::reset() { raw.clear(); choices.clear(); selected=0; breakSequence(); }
+void Session::reset() {
+    raw.clear(); choices.clear(); selected=0; recent.clear(); breakSequence();
+}
+void Session::clearTrials() {
+    trials.clear(); recent.clear(); breakSequence();
+}
+void Session::forgetPhrase(const string &id) {
+    phrases.erase(id);
+    trials.erase(remove(trials.begin(),trials.end(),id),trials.end());
+    recent.clear(); breakSequence();
+}
+// A backspace immediately after committing a selection also retracts its
+// contribution to phrase learning. The client still handles the deletion.
+bool Session::undoSelection() {
+    bool changed=false;
+    for(const auto &[id,uses]:recent) {
+        if(!uses) {
+            trials.erase(remove(trials.begin(),trials.end(),id),trials.end());
+            continue;
+        }
+        auto it=phrases.find(id);
+        if(it==phrases.end() || it->second.uses!=uses+1) continue;
+        if(uses==1) {
+            phrases.erase(it);
+            if(trials.size()<maxTrials) trials.push_back(id);
+        } else it->second.uses=uses;
+        changed=true;
+    }
+    recent.clear();
+    return changed;
+}
 bool Session::learnSelection(const Choice &c,bool remaining) {
     if(!learnPhrases || (c.kind!=Kind::Match && c.kind!=Kind::Personal) ||
        !c.cuts || c.chars>6) {
@@ -493,17 +568,26 @@ bool Session::learnSelection(const Choice &c,bool remaining) {
         if(p.code.size()>12 || countBits(p.cuts)>6 || p.text.empty()) return;
         const string id=p.code+"|"+p.text;
         auto old=phrases.find(id);
-        if(old!=phrases.end()) {
-            old->second.uses=min(10000u,old->second.uses+1);
-            changed=true; return;
+        if(old!=phrases.end() && old->second.uses>=2) {
+            if(old->second.uses<10000) {
+                recent.emplace_back(id,old->second.uses++);
+                changed=true;
+            }
+            return;
         }
-        if(!dict.validPhrase(p)) return;
-        if(phrases.size()>=maxPhrases) {
-            auto victim=find_if(phrases.begin(),phrases.end(),[](const auto &v){return v.second.uses==1;});
-            if(victim==phrases.end()) return;
-            phrases.erase(victim);
+        if(!dict.validPhrase(p) || phrases.size()>=maxPhrases) return;
+        auto trial=find(trials.begin(),trials.end(),id);
+        if(trial==trials.end()) {
+            if(trials.size()>=maxTrials) trials.erase(trials.begin());
+            trials.push_back(id);
+            recent.emplace_back(id,0);
+            return;
         }
-        phrases.emplace(id,p); changed=true;
+        trials.erase(trial);
+        recent.emplace_back(id,1);
+        Phrase confirmed=p;
+        confirmed.uses=2;
+        phrases[id]=confirmed; changed=true;
     };
     Phrase selectedWord{c.code,c.text,c.cuts,1};
     if(c.kind==Kind::Personal && phrases.count(c.learnKey)) remember(selectedWord);
@@ -525,9 +609,13 @@ bool Session::learnSelection(const Choice &c,bool remaining) {
 }
 Result Session::choose(size_t index) {
     if(index>=choices.size()) return {};
+    recent.clear();
     const auto choice=choices[index];
     Result result;
     result.insert=choice.text;
+    if(choice.kind==Kind::Punctuation) {
+        acceptMark(choice.text); reset(); return result;
+    }
     if(learning && choice.kind!=Kind::Personal && !choice.learnKey.empty()) {
         result.learn=choice.learnKey;
         unsigned &old=counts[result.learn];
@@ -542,6 +630,7 @@ Result Session::finish() {
     Result result;
     breakSequence();
     if(raw.empty()) { result.handled=false; return result; }
+    if(punctuating()) return choose(selected);
     if(selected<choices.size()) {
         const auto &c=choices[selected];
         result.insert=c.text+raw.substr(c.used);
@@ -551,6 +640,27 @@ Result Session::finish() {
 }
 Result Session::key(const string &key) {
     Result out;
+    if(key=="delete" && raw.empty()) out.phrasesChanged=undoSelection();
+    recent.clear();
+    if(punctuating()) {
+        if(key=="esc" || key=="delete") { reset(); out.cancelled=true; return out; }
+        if(key=="0" || key=="raw") { out.insert=raw; reset(); return out; }
+        if(key=="return" || key==" ") return choose(selected);
+        if(key.size()==1 && key[0]>='1' && key[0]<='9' && size_t(key[0]-'1')<choices.size())
+            return choose(key[0]-'1');
+        if(key=="left" || key=="right" || key=="previous" || key=="next") {
+            bool back=key=="left" || key=="previous";
+            selected=(selected+(back?choices.size()-1:1))%choices.size();
+            return out;
+        }
+        // Commit the highlighted symbol and process the very same keystroke
+        // as the start of the next composition, including another symbol.
+        string mark=choose(selected).insert;
+        out=this->key(key);
+        if(!out.handled && key.size()==1) { out.handled=true; out.insert=key; }
+        out.insert=mark+out.insert;
+        return out;
+    }
     if(key=="`") {
         breakSequence();
         if (!raw.empty()) out=finish();
@@ -565,6 +675,23 @@ Result Session::key(const string &key) {
         if(raw.size()>=limit) { out.insert=raw; reset(); }
         raw+=key;
         refresh();
+        return out;
+    }
+    if(symbols.count(key)) {
+        breakSequence();
+        // Resolve every unconsumed prefix. A recognised English ending keeps
+        // ASCII punctuation so that "Mac." and "hello!" keep working.
+        bool chinese=true;
+        while(!raw.empty()) {
+            if(choices.empty()) { out.insert+=raw; reset(); chinese=false; break; }
+            const Choice c=choices[selected];
+            out.insert+=c.text;
+            chinese=!c.text.empty() && static_cast<unsigned char>(c.text.back())>=128;
+            raw.erase(0,c.used);
+            refresh();
+        }
+        if(chinese) { raw=key; refresh(); }
+        else out.insert+=key;
         return out;
     }
     if(raw.empty()) { breakSequence(); out.handled=false; return out; }
@@ -589,26 +716,6 @@ Result Session::key(const string &key) {
     }
     if(key=="left"||key=="right") {
         if(!choices.empty()) selected=(selected+(key=="left"?choices.size()-1:1))%choices.size();
-        return out;
-    }
-    if(key.size()==1 && ispunct(static_cast<unsigned char>(key[0]))) {
-        breakSequence();
-        // Punctuation after a partially selected prefix must not discard any
-        // unconsumed codes. Accept successive defaults until it is exhausted.
-        bool chinese=false;
-        while(!raw.empty()) {
-            if(choices.empty()) { out.insert+=raw; reset(); break; }
-            Choice c=choices[selected];
-            out.insert+=c.text;
-            chinese=!c.text.empty() && static_cast<unsigned char>(c.text.back())>=128;
-            raw.erase(0,c.used);
-            refresh();
-        }
-        static const unordered_map<string,string> punctuation={
-            {",","，"},{".","。"},{"?","？"},{"!","！"},{":","："},{";","；"},
-            {"[","「"},{"]","」"},{"(","（"},{")","）"}};
-        auto p=punctuation.find(key);
-        out.insert+=(chinese && p!=punctuation.end())?p->second:key;
         return out;
     }
     out.handled=false;
