@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>速成連打　使用說明</title>
+<style>
+body{color:#1c2e44;background:#f6f8fb;font:16px/1.75 -apple-system,BlinkMacSystemFont,sans-serif;margin:0 auto;max-width:760px;padding:2.5rem 5vw 6rem}h1{font-size:34px;letter-spacing:1px;margin:0 0 .4rem}h2{margin-top:2em;font-size:1.25em}kbd,code{font: .94em ui-monospace,Menlo,monospace;color:#0a466f;background:#e6eef6;border-radius:4px;padding:.15em .36em}table{border-collapse:collapse;width:100%;background:white}th,td{border:1px solid #d6e0e9;padding:9px 13px;text-align:left}th{background:#e9eff6}small,footer{color:#566b7e}a{color:#0c609a}b{color:#005d64}.bar{background:#f1f1f2;border:1px solid #d4d4d6;border-radius:12px;padding:7px 12px;color:#606064;font-size:13px}.bar div{padding:6px 0;color:#222;font-size:17px;word-spacing:4px}.bar span{background:#146edb;color:white;padding:4px 6px;border-radius:6px}</style>
+<small>macOS　·　繁體中文　·　1.2.0</small><h1>速成連打</h1>
+<p>用倉頡的首尾碼連續打字，詞與詞之間不用按空白。選了前半段，後半段會留在游標旁等你繼續選。</p>
+<div class="bar">yrdeqnjd　卜口木水手弓十木<div><span>1 這樣</span>　<b>2 調皮</b>　3 這樣打字　4 這　5 過　6 高　7 話　8 商　9 yrdeqnjd</div></div>
+<h2>安裝與切換</h2><p>如果選單列已有「速成連打」，直接切換就能使用。這份本機版本使用臨時簽署，尚未經 Apple 公證。在其他 Mac 開啟時，系統可能會阻擋。請保留原有安全設定。</p><p>打開「速成連打・試打與安裝」，按「安裝到這台 Mac」。安裝程式只會在目前帳號的 <code>~/Library/Input Methods/</code> 新增 <code>FlowQuick.app</code>。若 macOS 詢問是否允許啟用，請確認提示中的輸入法為「速成連打」。完成後，從選單列的輸入法選單選「速成連打」。若沒有顯示，可在「系統設定 → 鍵盤 → 文字輸入 → 編輯 → ＋ → 繁體中文」找「速成連打」，必要時登出帳號再登入。無須關閉 Mac 安全設定。</p>
+<h2>先打幾組試試</h2>
+<table><tr><th>按鍵</th><th>可以選到</th></tr>
+<tr><td><kbd>onmk</kbd></td><td>今天。<code>on</code> 是今，<code>mk</code> 是天。</td></tr>
+<tr><td><kbd>m</kbd></td><td>第一個是「一」。預設也會建議「不」「要」「一個」等延伸字詞。候選窗保持同一寬度。</td></tr>
+<tr><td><kbd>onm</kbd>、<kbd>onk</kbd>、<kbd>omk</kbd>、<kbd>nmk</kbd></td><td>「今天」的速成碼是 onmk。漏掉其中一個字母，仍可在候選中找到它。</td></tr>
+<tr><td><kbd>qojd</kbd></td><td>開始時可選「提案」。分開選「挑」再選「字」，重複兩次後再打 qojd，「挑字」便會排到前面。</td></tr>
+<tr><td><kbd>hiao</kbd></td><td>我是、凡是。上排顯示「竹戈日人」。</td></tr>
+<tr><td><kbd>yrdeqnjd</kbd></td><td>先選「這樣」，剩下 <code>qnjd</code> 可選「打字」。也能直接選「這樣打字」。</td></tr>
+<tr><td><kbd>qnkd</kbd></td><td>打架。「打字」是近鍵建議，正確碼是 qnjd。將滑鼠停在該字詞上可看對應碼。</td></tr>
+<tr><td><kbd>ab</kbd> 或 <kbd>a'b</kbd></td><td>前者有「明」及「日月」，後者指定日和月分開。</td></tr>
+<tr><td><kbd>onmkMac</kbd>、<kbd>onmkmeeting</kbd></td><td>今天Mac、今天meeting。英文會保留大小寫。英文辨識結合內建常用字和 Mac 的離線英文字表，罕見名字或縮寫可按 0 保留原文。</td></tr></table>
+<h2>鍵盤操作</h2>
+<table><tr><th>按鍵</th><th>動作</th></tr>
+<tr><td>1 至 9，或點選</td><td>選取當頁對應位置。每頁最多九個候選，橫排顯示。</td></tr>
+<tr><td>空白、↓ ／ Shift＋空白、↑</td><td>下一頁 ／ 上一頁，循環翻頁。只有一個純英文候選時，空白會輸出英文和空格。</td></tr>
+<tr><td>← →、Return</td><td>移動反白，確認目前候選。若只選到部分文字，會留下後面的輸入碼。</td></tr>
+<tr><td>0、Shift＋Return</td><td>提交輸入的英文原文。英文縮寫或網址可用這個方式。</td></tr>
+<tr><td>反引號 <kbd>&#96;</kbd></td><td>在速成與英文直打之間切換。直打時可按 Esc 回到速成。要輸入數字、網址或整段英文，建議使用直打。</td></tr>
+<tr><td>Delete、Esc</td><td>退一碼，或取消未確認的輸入。已選好的字詞會保留。</td></tr>
+<tr><td>組字時按 , . ? !</td><td>確認組字，中文結尾自動配合全形標點。沒有組字時，按鍵由目前的 App 處理。</td></tr></table>
+<h2>漏碼和延伸字詞</h2>
+<p>候選數字下的小點代表近鍵或漏碼建議。反白時上排會顯示推斷的完整碼，也可以把滑鼠停在候選上查看。小加號代表延伸字詞，例如打 <code>on</code> 會看到「今天」或「今年」。可以繼續打完整碼，或直接按數字選詞。</p>
+<p>漏碼辨認從三個小寫字母開始，在詞庫中比對少一個字母的組合，能修正開頭、中間或末尾漏碼。兩個相連的詞也會嘗試補回其中一個詞漏掉的一碼。若有多種可能，建議位置會隨詞頻改變。近鍵和漏碼不會同時套用在同一個字詞上。英文及中英混打保留原文選項。</p>
+<h2>讓輸入法記住「挑字」</h2>
+<ol><li>輸入 <code>qojd</code>，在候選中找「挑」，按相應的數字。接著會保留 <code>jd</code>，再選「字」。</li><li>下一次輸入同一串碼，直接選新組合「挑字」，或再分開選「挑」和「字」。</li><li>選用兩次後再打 <code>qojd</code>，「挑字」會優先顯示。「提案」仍可選取。候選位置會隨使用紀錄改變，請看當頁數字。</li></ol>
+<p>同一串輸入碼中相鄰選取的字詞可組成二至六字的個人詞組。若是兩次分開輸入，只有在十二秒內相鄰選取兩個單字才會連起來。輸入空格、標點、英文原文或取消組字會中斷連接。只看過而沒有選取的建議不會被記住。</p>
+<h2>單獨清除一個詞組</h2>
+<p>選用「速成連打」時，在 Mac 選單列的輸入法選單開啟「管理個人詞組與排序…」。</p>
+<ol><li>選「個人詞組」分頁，搜尋「挑字」或 <code>qojd</code>。</li><li>點選要移除的那一列。也可按住 ⌘ 逐一挑選多列。</li><li>按「刪除所選…」，核對項目後確認。只有選取的詞組會移除，「挑」「字」的單字排序、其他詞組和內建字庫都會保留。日後若再次分開選取，仍可重新學習。</li></ol>
+<p>要重設某個字的排序，請切到「常用字詞排序」分頁再選取該字。兩頁都有獨立的整頁清除按鈕，搜尋中無法整頁清除。試打與安裝程式的「試打紀錄」只管理當次試打，與實際輸入法分開。</p>
+<h2>設定與隱私</h2><p>預設採用 Mac 淺色或深色外觀，候選窗寬度固定，靠近螢幕邊緣時會調整位置。輸入法選單可切換經典灰框、空白選首項、中英混打、近鍵建議、漏碼辨認、延伸字詞、常用字詞置前和學習個人詞組。關閉學習會暫停使用該類紀錄，已學項目仍然保留。</p>
+<p>字碼採用倉頡三代首尾碼。一般詞頻另加常見香港用語。輸入法離線運作，無需輔助使用或輸入監控權限。目前帳號的偏好設定只保留功能設定、選定的內建字詞及次數、個人詞組及其速成碼、分碼位置和次數。個人詞組最多 2,048 條。未確認的輸入碼、直接輸出的英文和文件內容不會寫入詞庫。</p>
+<h2>移除</h2><p>切回其他輸入方式，在「系統設定 → 鍵盤 → 文字輸入 → 編輯」選取「速成連打」，按減號。在 Finder 按 ⇧⌘G，輸入 <code>~/Library/Input Methods/</code>，將 <code>FlowQuick.app</code> 移到垃圾桶。若想一併清除學習紀錄，請在移除前先打開「管理個人詞組與排序…」，分別清除兩個分頁中的紀錄。</p>
+<footer>字碼由 <a href="https://github.com/Arthurmcarthur/Cangjie3-Plus">倉頡三代補完計畫</a> 產生。一般詞頻資料取自 <a href="https://github.com/openvanilla/McBopomofo">小麥注音</a>。兩者的 MIT 授權隨程式附上。</footer></html>
