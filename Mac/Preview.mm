@@ -163,7 +163,11 @@ static NSTextField *label(NSView *root,NSString *str,CGFloat x,CGFloat y,CGFloat
     SQSheet *root=[[SQSheet alloc] initWithFrame:_window.contentView.bounds]; root.fill=0xf5f7fb;
     _window.contentView=root;
     NSImageView *icon=[[NSImageView alloc] initWithFrame:NSMakeRect(22,34,62,62)];
-    icon.image=[NSImage imageNamed:NSImageNameApplicationIcon]; [root addSubview:icon];
+    // A freshly mounted or unregistered copy may only have the generic
+    // Launch Services icon. Use the bundled artwork for the preview itself.
+    NSURL *art=[NSBundle.mainBundle URLForResource:@"Flow" withExtension:@"icns"];
+    icon.image=(art?[[NSImage alloc] initWithContentsOfURL:art]:nil) ?: [NSImage imageNamed:NSImageNameApplicationIcon];
+    [root addSubview:icon];
     label(root,@"速成連打",92,36,335,35,26,NSFontWeightSemibold,0x172d46);
     label(root,@"繁體中文　·　倉頡三代首尾碼",93,71,385,23,13,NSFontWeightRegular,0x536479);
     NSButton *help=[NSButton buttonWithTitle:@"使用說明" target:self action:@selector(help:)];
