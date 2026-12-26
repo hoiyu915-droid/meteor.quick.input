@@ -1,0 +1,5 @@
+# build_dictionary.py validates these upstream files byte for byte.
+Data/cj3-special.txt -text
+Data/phrase.occ -text
+*.png binary
+*.sh text eol=lf

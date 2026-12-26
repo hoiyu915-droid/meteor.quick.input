@@ -1,0 +1,215 @@
+#import <InputMethodKit/InputMethodKit.h>
+#import "Common.h"
+#include <exception>
+
+using namespace quick;
+static const NSRange currentSelection={NSNotFound,NSNotFound};
+
+@interface SQFloating : NSPanel
+@end
+@implementation SQFloating
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+@interface SQInputController : IMKInputController
+@end
+
+@implementation SQInputController {
+    SQModel *_model;
+    SQFloating *_panel;
+    SQBar *_bar;
+    NSVisualEffectView *_material;
+    BOOL _changing;
+}
+- (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
+    if((self=[super initWithServer:server delegate:delegate client:client])) {
+        // A local integration-test host exercises the real system input method
+        // without teaching its synthetic choices to the user's ranking store.
+        NSString *host=[(id<IMKTextInput>)client bundleIdentifier];
+        _model=[[SQModel alloc] initWithPersistence:![host isEqual:@"local.flowquick.IntegrationCheck"]];
+    }
+    return self;
+}
+- (void)activateServer:(id)client {
+    [_model syncSettings];
+    _model->state->reset();
+    _model->state->latin=false;
+    [(id<IMKTextInput>)client overrideKeyboardWithKeyboardNamed:@"com.apple.keylayout.US"];
+}
+- (void)deactivateServer:(id)client {
+    [self commitComposition:client];
+    [self hidePalettes];
+    _model->state->latin=false;
+}
+- (void)hidePalettes { [_panel orderOut:nil]; }
+- (void)inputControllerWillClose {
+    [_panel orderOut:nil]; _panel=nil; _bar=nil; _material=nil;
+    _model->state->reset();
+    [super inputControllerWillClose];
+}
+- (void)showForClient:(id<IMKTextInput>)client {
+    if(!_bar) {
+        _bar=[[SQBar alloc] initWithFrame:NSMakeRect(0,0,600,72)];
+        _panel=[[SQFloating alloc] initWithContentRect:_bar.bounds
+            styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        _panel.releasedWhenClosed=NO;
+        _panel.opaque=NO; _panel.backgroundColor=NSColor.clearColor;
+        _material=[[NSVisualEffectView alloc] initWithFrame:_bar.bounds];
+        _material.material=NSVisualEffectMaterialPopover;
+        _material.blendingMode=NSVisualEffectBlendingModeBehindWindow;
+        _material.state=NSVisualEffectStateActive;
+        _material.wantsLayer=YES;
+        _material.layer.masksToBounds=YES;
+        _bar.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
+        [_material addSubview:_bar];
+        _panel.contentView=_material; _panel.hasShadow=YES; _panel.hidesOnDeactivate=NO;
+        _panel.becomesKeyOnlyIfNeeded=YES;
+        _panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|
+            NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorTransient|
+            NSWindowCollectionBehaviorIgnoresCycle;
+        _panel.animationBehavior=NSWindowAnimationBehaviorNone;
+        __weak SQInputController *weakSelf=self;
+        _bar.onAction=^(NSInteger slot) { [weakSelf picked:slot]; };
+    }
+    [_bar displayState:_model];
+    _material.layer.cornerRadius=_model.classic?0:10;
+    NSRect line=NSZeroRect;
+    [client attributesForCharacterIndex:0 lineHeightRectangle:&line];
+    if((line.origin.x==0 && line.origin.y==0 && line.size.height==0) ||
+       !isfinite(line.origin.x) || !isfinite(line.origin.y)) line.origin=NSEvent.mouseLocation;
+    NSScreen *screen=NSScreen.mainScreen;
+    for(NSScreen *s in NSScreen.screens) if(NSPointInRect(line.origin,s.frame)) { screen=s; break; }
+    NSRect bounds=NSInsetRect(screen.visibleFrame,4,4);
+    const CGFloat width=MIN(_bar.desiredWidth,NSWidth(bounds)), height=_bar.desiredHeight;
+    CGFloat x=MAX(NSMinX(bounds),MIN(line.origin.x,NSMaxX(bounds)-width));
+    CGFloat y=NSMinY(line)-height-5;
+    if(y<NSMinY(bounds)) y=NSMaxY(line)+5;
+    y=MAX(NSMinY(bounds),MIN(y,NSMaxY(bounds)-height));
+    _panel.level=MAX(NSFloatingWindowLevel, (NSInteger)[client windowLevel]+1);
+    [_panel setFrame:NSMakeRect(round(x),round(y),width,height) display:YES];
+    [_bar layoutSubtreeIfNeeded]; [_panel orderFrontRegardless];
+}
+- (void)apply:(const Result &)result to:(id<IMKTextInput>)client {
+    if(!client) return;
+    _changing=YES;
+    @try {
+        if(!result.insert.empty()) [client insertText:SQText(result.insert) replacementRange:currentSelection];
+        if(!_model->state->raw.empty()) {
+            NSString *mark=SQText(_model->state->raw);
+            [client setMarkedText:mark selectionRange:NSMakeRange(mark.length,0) replacementRange:currentSelection];
+            [self showForClient:client];
+        } else {
+            if(result.cancelled) {
+                [client setMarkedText:@"" selectionRange:NSMakeRange(0,0) replacementRange:currentSelection];
+            }
+            [self hidePalettes];
+        }
+    } @finally { _changing=NO; }
+}
+- (void)picked:(NSInteger)slot {
+    if(!_model->state->raw.empty()) {
+        Result r=slot<0 ? [_model input:slot==-1?"previous":"next"] :
+            [_model pick:_model->state->page()*9+slot];
+        [self apply:r to:self.client];
+    }
+}
+- (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
+    if(_changing || !event || event.type!=NSEventTypeKeyDown || !sender) return NO;
+    const std::string key=SQKey(event);
+    if(key.empty()) { _model->state->breakSequence(); return NO; }
+    const Result r=[_model input:key];
+    if(!r.handled) return NO;
+    [self apply:r to:sender];
+    return YES;
+}
+- (id)composedString:(id)sender { return SQText(_model->state->raw); }
+- (NSAttributedString *)originalString:(id)sender {
+    return [[NSAttributedString alloc] initWithString:SQText(_model->state->raw)];
+}
+- (void)commitComposition:(id)sender {
+    if(_changing || !_model) return;
+    if(!_model->state->raw.empty()) {
+        auto r=_model->state->finish();
+        [self apply:r to:sender?:self.client];
+    }
+    [self hidePalettes];
+}
+- (void)cancelComposition {
+    if(_changing || !_model || _model->state->raw.empty()) return;
+    auto result=[_model input:"esc"];
+    [self apply:result to:self.client];
+}
+- (NSMenu *)menu {
+    NSMenu *m=[[NSMenu alloc] initWithTitle:@"速成連打"];
+    auto option=^(NSString *title,SEL action,BOOL value) {
+        NSMenuItem *item=[m addItemWithTitle:title action:action keyEquivalent:@""];
+        item.state=value?NSControlStateValueOn:NSControlStateValueOff;
+    };
+    option(@"英文直打　`",@selector(changeLatin:),_model->state->latin);
+    option(@"中英混打",@selector(changeMixed:),_model->state->mixed);
+    option(@"近鍵建議",@selector(changeCorrection:),_model->state->correction);
+    option(@"漏碼辨認",@selector(changeMissing:),_model->state->missing);
+    option(@"延伸字詞",@selector(changeExtensions:),_model->state->extensions);
+    [m addItem:NSMenuItem.separatorItem];
+    option(@"常用字詞置前",@selector(changeLearning:),_model->state->learning);
+    option(@"學習個人詞組",@selector(changePhrases:),_model->state->learnPhrases);
+    [m addItemWithTitle:@"管理個人詞組與排序…" action:@selector(showVocabulary:) keyEquivalent:@""];
+    [m addItem:NSMenuItem.separatorItem];
+    option(@"空白選首項（關閉時翻頁）",@selector(changeSpace:),_model->state->spaceSelectsFirst);
+    option(@"經典灰框候選窗",@selector(changeStyle:),_model.classic);
+    [m addItem:NSMenuItem.separatorItem];
+    [m addItemWithTitle:@"速成連打使用說明" action:@selector(showHelp:) keyEquivalent:@""];
+    return m;
+}
+- (void)updateOptions {
+    [_model saveSettings]; _model->state->refresh();
+    if(!_model->state->raw.empty()) [self showForClient:self.client];
+}
+- (void)changeLatin:(id)sender { auto r=[_model input:"`"]; [self apply:r to:self.client]; }
+- (void)changeMixed:(id)sender { _model->state->mixed=!_model->state->mixed; [self updateOptions]; }
+- (void)changeCorrection:(id)sender { _model->state->correction=!_model->state->correction; [self updateOptions]; }
+- (void)changeMissing:(id)sender { _model->state->missing=!_model->state->missing; [self updateOptions]; }
+- (void)changeExtensions:(id)sender { _model->state->extensions=!_model->state->extensions; [self updateOptions]; }
+- (void)changePhrases:(id)sender {
+    _model->state->breakSequence();
+    _model->state->learnPhrases=!_model->state->learnPhrases;
+    [self updateOptions];
+}
+- (void)changeStyle:(id)sender { _model.classic=!_model.classic; [self updateOptions]; }
+- (void)changeSpace:(id)sender { _model->state->spaceSelectsFirst=!_model->state->spaceSelectsFirst; [self updateOptions]; }
+- (void)changeLearning:(id)sender { _model->state->learning=!_model->state->learning; [self updateOptions]; }
+- (void)showVocabulary:(id)sender {
+    SQModel *model=_model;
+    dispatch_async(dispatch_get_main_queue(),^{ SQManageVocabulary(model); });
+}
+- (void)showHelp:(id)sender {
+    NSURL *help=[NSBundle.mainBundle URLForResource:@"使用說明" withExtension:@"html"];
+    if(help) [NSWorkspace.sharedWorkspace openURL:help];
+}
+@end
+
+int main(int argc,const char **argv) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        NSBundle *bundle=NSBundle.mainBundle;
+        NSString *name=[bundle objectForInfoDictionaryKey:@"InputMethodConnectionName"];
+        if(!name || ![bundle.bundleIdentifier isEqual:SQ_BUNDLE]) return 2;
+        if(argc==2 && !strcmp(argv[1],"--check")) {
+            try {
+                auto &d=SQDictionary();
+                bool ok=NSClassFromString([bundle objectForInfoDictionaryKey:@"InputMethodServerControllerClass"])==SQInputController.class &&
+                    d.suggest("onmk",{}).front().text=="今天" && d.suggest("hiao",{}).front().text=="我是";
+                printf("%s %s, %zu keys\n",ok?"PASS":"FAIL",bundle.bundleIdentifier.UTF8String,d.size());
+                return ok?0:3;
+            } catch(const std::exception &e) { fprintf(stderr,"%s\n",e.what()); return 4; }
+        }
+        __attribute__((objc_precise_lifetime)) IMKServer *server=[[IMKServer alloc] initWithName:name bundleIdentifier:bundle.bundleIdentifier];
+        if(!server) return 5;
+        try { (void)SQDictionary(); } catch(...) { return 6; }
+        [NSApp run];
+    }
+    return 0;
+}
