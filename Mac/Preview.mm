@@ -20,7 +20,7 @@ NSView *SQVocabularyPreview(SQModel *,BOOL);
     if(!result.insert.empty()) [self insertText:SQText(result.insert) replacementRange:NSMakeRange(NSNotFound,0)];
     Session &s=*_model->state;
     if(!s.raw.empty()) {
-        NSString *mark=SQText(s.raw);
+        NSString *mark=SQText(s.marked());
         [self setMarkedText:mark selectedRange:NSMakeRange(mark.length,0) replacementRange:NSMakeRange(NSNotFound,0)];
     } else if(result.cancelled && self.hasMarkedText) {
         [self setMarkedText:@"" selectedRange:NSMakeRange(0,0) replacementRange:NSMakeRange(NSNotFound,0)];
@@ -79,11 +79,11 @@ NSView *SQVocabularyPreview(SQModel *,BOOL);
     [super keyDown:event];
 }
 - (void)mouseDown:(NSEvent *)event {
-    if(!self.model->state->raw.empty()) [self performInput:"raw"];
+    if(!self.model->state->raw.empty()) [self performInput:self.model->state->punctuating()?"return":"raw"];
     [super mouseDown:event];
 }
 - (void)paste:(id)sender {
-    if(!self.model->state->raw.empty()) [self performInput:"raw"];
+    if(!self.model->state->raw.empty()) [self performInput:self.model->state->punctuating()?"return":"raw"];
     [super pasteAsPlainText:sender];
 }
 @end
@@ -163,7 +163,11 @@ static NSTextField *label(NSView *root,NSString *str,CGFloat x,CGFloat y,CGFloat
     SQSheet *root=[[SQSheet alloc] initWithFrame:_window.contentView.bounds]; root.fill=0xf5f7fb;
     _window.contentView=root;
     NSImageView *icon=[[NSImageView alloc] initWithFrame:NSMakeRect(22,34,62,62)];
-    icon.image=[NSImage imageNamed:NSImageNameApplicationIcon]; [root addSubview:icon];
+    // A freshly mounted or unregistered copy may only have the generic
+    // Launch Services icon. Use the bundled artwork for the preview itself.
+    NSURL *art=[NSBundle.mainBundle URLForResource:@"Flow" withExtension:@"icns"];
+    icon.image=(art?[[NSImage alloc] initWithContentsOfURL:art]:nil) ?: [NSImage imageNamed:NSImageNameApplicationIcon];
+    [root addSubview:icon];
     label(root,@"速成連打",92,36,335,35,26,NSFontWeightSemibold,0x172d46);
     label(root,@"繁體中文　·　倉頡三代首尾碼",93,71,385,23,13,NSFontWeightRegular,0x536479);
     NSButton *help=[NSButton buttonWithTitle:@"使用說明" target:self action:@selector(help:)];
@@ -219,6 +223,7 @@ static NSTextField *label(NSView *root,NSString *str,CGFloat x,CGFloat y,CGFloat
     Session &s=*_model->state;
     _caption.stringValue=s.latin?@"英文直打　·　按 Esc 回到速成":@"試打時的選字紀錄只保留到視窗關閉。";
     _hint.stringValue=@"空白或 ↓ 下一頁，↑ 上一頁，1–9 選字，0 保留原文。試試漏一碼的 onm，或用 qojd 學習「挑字」。";
+    if(s.punctuating()) _hint.stringValue=@"1 全形、2 半形，也可以選其他括號。直接繼續打字就會確認反白的符號。";
     if(s.raw=="m") _hint.stringValue=@"「一」是單碼字。帶 ＋ 的字詞是延伸建議，移動滑鼠到候選上可以看完整碼。";
     if(s.raw=="onm" || s.raw=="onk" || s.raw=="omk" || s.raw=="nmk")
         _hint.stringValue=@"漏了一碼也可選「今天」。上方「補碼 onmk」顯示推斷的完整速成碼。";
@@ -322,14 +327,32 @@ int main(int argc,const char **argv) {
                     }
                 }
             }
-            [app.trial showExample:@"yrdeqnjd"]; [app.trial slot:0];
-            if(![app.trial.string isEqual:@"這樣qnjd"]) return 5;
-            [app.trial slot:0]; if(![app.trial.string isEqual:@"這樣打字"]) return 6;
+            for(int pass=0;pass<2;pass++) {
+                [app.trial showExample:@"yrdeqnjd"]; [app.trial slot:0];
+                if(![app.trial.string hasSuffix:@"這樣qnjd"]) return 5;
+                [app.trial slot:0]; if(![app.trial.string hasSuffix:@"這樣打字"]) return 6;
+                if(app.model->state->phrases.size()!=size_t(pass)) return 15;
+            }
+            app.window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameAqua];
+            [app.trial performInput:","];
+            if(![app.trial.string hasSuffix:@"打字，"] || !app.trial.hasMarkedText) return 16;
+            capture(app.bar,[folder stringByAppendingPathComponent:@"comma.png"]);
+            [app.trial performInput:"o"];
+            if(![app.trial.string hasSuffix:@"打字，o"]) return 17;
+            [app.trial performInput:"n"]; [app.trial performInput:"m"]; [app.trial performInput:"k"];
+            [app.trial performInput:"."]; [app.trial slot:1];
+            if(![app.trial.string hasSuffix:@"，今天."] || app.trial.hasMarkedText) return 18;
+            [app.trial performInput:"<"];
+            capture(app.bar,[folder stringByAppendingPathComponent:@"brackets.png"]);
+            [app.trial slot:0]; [app.trial performInput:">"]; [app.trial slot:0];
+            if(![app.trial.string hasSuffix:@"《》"] || app.bar.desiredWidth!=620) return 19;
             [app.trial showExample:@"hi"]; [app.trial slot:-2];
             if(app.model->state->page()!=1) return 7;
             [app.trial slot:-1]; if(app.model->state->page()!=0) return 8;
             for(int pass=0;pass<2;pass++) {
                 [app.trial showExample:@"qojd"];
+                if(app.model->state->phrases.count("qojd|挑字") ||
+                   app.model->state->choices.front().text!="提案") return 20;
                 for(std::string wanted:{"挑","字"}) {
                     const auto &choices=app.model->state->choices;
                     auto it=std::find_if(choices.begin(),choices.end(),[&](auto &c){return c.text==wanted;});
@@ -351,7 +374,7 @@ int main(int argc,const char **argv) {
             [app.model removeKeys:@[@"qo|挑"] phrases:NO];
             if(app.model->state->counts.count("qo|挑") || !app.model->state->counts.count("jd|字") ||
                app.model->state->phrases.count("yrdeqnjd|這樣打字")!=1) return 14;
-            printf("PASS AppKit layout, prefix/suffix, paging, phrase learning and independent removal\n"); return 0;
+            printf("PASS AppKit layout, punctuation, prefix/suffix, paging, repeat learning and independent removal\n"); return 0;
         }
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.delegate=app; [NSApp run];

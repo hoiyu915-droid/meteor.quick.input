@@ -11,6 +11,46 @@ static void choose(SQModel *m,const std::string &word) {
     auto it=std::find_if(choices.begin(),choices.end(),[&](auto &c){return c.text==word;});
     if(it!=choices.end()) [m pick:it-choices.begin()];
 }
+// Exercise the same US layout that the IMK controller uses. These are local
+// objects for SQKey; no events are posted and the active layout never changes.
+static bool testPunctuationKeys() {
+    NSDictionary *query=@{(__bridge NSString *)kTISPropertyInputSourceID:@"com.apple.keylayout.US"};
+    NSArray *matches=CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)query,true));
+    if(!matches.count) return false;
+    auto data=(CFDataRef)TISGetInputSourceProperty((__bridge TISInputSourceRef)matches[0],kTISPropertyUnicodeKeyLayoutData);
+    if(!data) return false;
+    const auto *layout=reinterpret_cast<const UCKeyboardLayout *>(CFDataGetBytePtr(data));
+    auto key=[&](UInt16 code,bool shifted) -> std::string {
+        UInt32 dead=0;
+        UniChar character[4];
+        UniCharCount length=0;
+        if(UCKeyTranslate(layout,code,kUCKeyActionDown,shifted?(shiftKey>>8):0,LMGetKbdType(),
+                          kUCKeyTranslateNoDeadKeysMask,&dead,4,&length,character)!=noErr || length!=1)
+            return {};
+        NSString *text=[NSString stringWithCharacters:character length:length];
+        NSEvent *event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+            modifierFlags:shifted?NSEventModifierFlagShift:0 timestamp:0 windowNumber:0 context:nil
+            characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
+        return SQKey(event);
+    };
+    SQModel *test=[[SQModel alloc] initWithPersistence:NO];
+    auto &s=*test->state;
+    const bool jis=KBGetLayoutType(LMGetKbdType())==kKeyboardJIS;
+    const auto apostrophe=jis?key(kVK_ANSI_7,true):key(kVK_ANSI_Quote,false);
+    const auto quote=jis?key(kVK_ANSI_2,true):key(kVK_ANSI_Quote,true);
+    if(apostrophe!="'" || quote!="\"" || key(kVK_ANSI_Comma,false)!="," ||
+       key(kVK_ANSI_Comma,true)!="<" || key(kVK_ANSI_Period,true)!=">") return false;
+    s.key("a"); s.key(apostrophe); s.key("b");
+    if(s.key("1").insert!="日月") return false;
+    s.key(apostrophe);
+    if(s.key("1").insert!="「") return false;
+    type(test,"onmk");
+    if(s.key("1").insert!="今天") return false;
+    s.key(apostrophe);
+    if(s.key("1").insert!="」") return false;
+    s.key(quote);
+    return s.key("1").insert=="『" && s.key(quote).handled && s.key("1").insert=="』";
+}
 int main(int argc,const char **argv) {
     @autoreleasepool {
         NSString *domain=NSBundle.mainBundle.bundleIdentifier;
@@ -19,11 +59,26 @@ int main(int argc,const char **argv) {
         SQModel *model=[[SQModel alloc] initWithPersistence:YES];
         auto &s=*model->state;
         const std::string stage=argv[1];
-        if(stage=="teach") {
-            CHECK(s.phrases.empty() && s.counts.empty());
+        if(stage=="once") {
+            CHECK(testPunctuationKeys());
+            printf("PASS macOS US key layout, apostrophe separator, paired single and double quotes\n");
+            CHECK(s.phrases.empty() && s.counts.empty() && s.trials.empty());
+            type(model,"qojd"); choose(model,"挑"); choose(model,"字");
+            [model saveVocabulary];
+            CHECK(s.phrases.empty() && s.trials.size()==1);
+            CHECK(![prefs objectForKey:@"PersonalPhrases"]);
+            // Simulate an old release that did save a one-off by mistake.
+            [prefs setObject:@{@"qojd|挑字":@[@10,@1]} forKey:@"PersonalPhrases"];
+        } else if(stage=="teach") {
+            CHECK(s.phrases.empty() && s.trials.empty() && s.counts.size()==2);
             for(int i=0;i<2;i++) {
                 type(model,"qojd"); choose(model,"挑"); choose(model,"字");
                 type(model,"yrdeqnjd"); choose(model,"這樣"); choose(model,"打字");
+                if(!i) {
+                    [model saveVocabulary];
+                    CHECK(s.phrases.empty() && s.trials.size()==2);
+                    CHECK(![prefs objectForKey:@"PersonalPhrases"]);
+                }
             }
             CHECK(s.phrases.size()==2 && s.phrases.at("qojd|挑字").uses==2);
             type(model,"privateExample"); [model input:"0"];

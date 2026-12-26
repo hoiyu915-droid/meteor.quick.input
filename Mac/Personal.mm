@@ -107,7 +107,7 @@
                        [NSSortDescriptor sortDescriptorWithKey:@"id" ascending:YES]];
     _rows=[list sortedArrayUsingDescriptors:sorting];
     [_table deselectAll:nil]; [_table reloadData]; _remove.enabled=NO;
-    _hint.stringValue=words?@"選過兩次的組合會排到前面。刪除個人詞組會保留單字排序。":
+    _hint.stringValue=words?@"同一組合選滿兩次才會記住。刪除詞組會保留單字排序。":
                             @"刪除選字次數可恢復內建排序。這裡的操作會保留個人詞組。";
     _empty.hidden=_rows.count>0;
     _empty.stringValue=filter.length?@"找不到符合的項目":(words?@"目前沒有學過的詞組":@"目前沒有個人排序紀錄");
