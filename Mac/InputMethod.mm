@@ -5,15 +5,118 @@
 using namespace quick;
 static const NSRange currentSelection={NSNotFound,NSNotFound};
 
-// The input menu is owned by macOS. A single app-owned item reflects the
-// active controller's actual mode, including apps that cache the source icon.
-// Never inspect a client's document or install a keyboard event monitor.
-@interface SQModeIndicator : NSObject
-@property(nonatomic,weak) SQModel *owner;
+// Read the current layout and the enabled keyboard sources. Never register,
+// enable or remove a source from this menu. TIS IDs may contain the mode ID
+// as well as the bundle ID, so use the actual ID for selection.
+static id SQSourceValue(id source,CFStringRef key) {
+    return source?(__bridge id)TISGetInputSourceProperty((__bridge TISInputSourceRef)source,key):nil;
+}
+static NSArray *SQSelectableKeyboards(NSArray *enabled,id (*value)(id,CFStringRef)) {
+    // A cached mode can still be marked enabled after removal of its parent.
+    // TIS requires both for selection. The parent itself is not a menu row.
+    NSMutableSet *parents=[NSMutableSet set];
+    for(id source in enabled) {
+        if([value(source,kTISPropertyInputSourceType) isEqual:(__bridge id)kTISTypeKeyboardInputMethodModeEnabled]) {
+            NSString *bundle=value(source,kTISPropertyBundleID);
+            if(bundle.length) [parents addObject:bundle];
+        }
+    }
+    NSMutableArray *choices=[NSMutableArray array];
+    for(id source in enabled) {
+        if(![value(source,kTISPropertyInputSourceIsSelectCapable) boolValue]) continue;
+        if([value(source,kTISPropertyInputSourceType) isEqual:(__bridge id)kTISTypeKeyboardInputMode] &&
+           ![parents containsObject:value(source,kTISPropertyBundleID)]) continue;
+        [choices addObject:source];
+    }
+    return choices;
+}
+static NSArray *SQKeyboards() {
+    NSDictionary *filter=@{(__bridge NSString *)kTISPropertyInputSourceCategory:(__bridge NSString *)kTISCategoryKeyboardInputSource,
+                           (__bridge NSString *)kTISPropertyInputSourceIsEnabled:@YES};
+    NSArray *enabled=CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)filter,false));
+    return SQSelectableKeyboards(enabled,SQSourceValue);
+}
+static NSDictionary *SQSourceInfo(id source) {
+    NSString *identifier=SQSourceValue(source,kTISPropertyInputSourceID);
+    if(!identifier.length) return nil;
+    return @{@"id":identifier,@"name":SQSourceValue(source,kTISPropertyLocalizedName)?:identifier,
+             @"ours":@([SQSourceValue(source,kTISPropertyBundleID) isEqual:SQ_BUNDLE])};
+}
+static NSString *SQOtherGlyph(NSDictionary *source) {
+    if([source[@"id"] isEqual:@"com.apple.keylayout.ABC"]) return @"A";
+    NSString *name=source[@"name"];
+    if(!name.length) return @"⌨";
+    NSString *letter=[name substringWithRange:[name rangeOfComposedCharacterSequenceAtIndex:0]];
+    return [@[@"中",@"英",@"速",@"A"] containsObject:letter]?@"⌨":letter;
+}
+
+// Both the system input menu and the status item use the same settings.
+// The independent menu also works on ABC, where there is no IMK client.
+enum SQOption : NSInteger {
+    SQLeftShift=1,SQMixed,SQCorrection,SQVariants,SQMissing,SQExtensions,SQAssociations,
+    SQLearning,SQPhrases,SQSpace,SQStyle
+};
+static void SQAppendOptions(NSMenu *m,SQModel *model,id target) {
+    auto option=^(NSString *title,SQOption key,BOOL on) {
+        NSMenuItem *item=[m addItemWithTitle:title action:@selector(changeOption:) keyEquivalent:@""];
+        item.tag=key; item.target=target; item.state=on?NSControlStateValueOn:NSControlStateValueOff;
+    };
+    option(@"左 Shift 切換中英文",SQLeftShift,model.leftShiftEnabled);
+    option(@"中英混打",SQMixed,model->state->mixed);
+    option(@"近鍵建議",SQCorrection,model->state->correction);
+    option(@"易混字根",SQVariants,model->state->variants);
+    option(@"漏碼辨認",SQMissing,model->state->missing);
+    option(@"延伸字詞",SQExtensions,model->state->extensions);
+    option(@"聯想字",SQAssociations,model->state->associations);
+    [m addItem:NSMenuItem.separatorItem];
+    option(@"常用字詞置前",SQLearning,model->state->learning);
+    option(@"學習個人詞組",SQPhrases,model->state->learnPhrases);
+    [m addItem:NSMenuItem.separatorItem];
+    option(@"空白選首項（關閉時翻頁）",SQSpace,model->state->spaceSelectsFirst);
+    option(@"經典灰框候選窗",SQStyle,model.classic);
+}
+static BOOL SQToggleOption(SQModel *model,id sender) {
+    // InputMethodKit wraps its command in a dictionary. AppKit passes the item.
+    id item=[sender isKindOfClass:NSDictionary.class]?sender[kIMKCommandMenuItemName]:sender;
+    if(!model || ![item isKindOfClass:NSMenuItem.class]) return NO;
+    auto &s=*model->state;
+    switch([item tag]) {
+        case SQLeftShift: model.leftShiftEnabled=!model.leftShiftEnabled; break;
+        case SQMixed: s.mixed=!s.mixed; break;
+        case SQCorrection: s.correction=!s.correction; break;
+        case SQVariants: s.variants=!s.variants; break;
+        case SQMissing: s.missing=!s.missing; break;
+        case SQExtensions: s.extensions=!s.extensions; break;
+        case SQAssociations: s.associations=!s.associations; break;
+        case SQLearning: s.learning=!s.learning; break;
+        case SQPhrases: s.clearTrials(); s.learnPhrases=!s.learnPhrases; break;
+        case SQSpace: s.spaceSelectsFirst=!s.spaceSelectsFirst; break;
+        case SQStyle: model.classic=!model.classic; break;
+        default: return NO;
+    }
+    [model cancelShiftTap];
+    [model saveSettings]; s.refresh();
+    return YES;
+}
+static void SQOpenHelp() {
+    NSURL *help=[NSBundle.mainBundle URLForResource:@"使用說明" withExtension:@"html"];
+    if(help) [NSWorkspace.sharedWorkspace openURL:help];
+}
+
+@interface SQInputController : IMKInputController
+@property(nonatomic,readonly) SQModel *model;
+- (void)changeLatin:(id)sender;
+- (void)changeOption:(id)sender;
+@end
+@interface SQModeIndicator : NSObject <NSMenuDelegate>
+@property(nonatomic,weak) SQInputController *controller;
+@property(nonatomic,weak) SQInputController *menuController;
 @property(nonatomic,strong) NSStatusItem *item;
+@property(nonatomic,strong) SQModel *preferences;
+@property(nonatomic,copy) NSString *label;
 - (void)start;
-- (void)activate:(SQModel *)model;
-- (void)deactivate:(SQModel *)model;
+- (void)activate:(SQInputController *)controller;
+- (void)deactivate:(SQInputController *)controller;
 - (void)refresh;
 - (BOOL)enabled;
 - (void)setEnabled:(BOOL)enabled;
@@ -26,13 +129,89 @@ static SQModeIndicator *modeIndicator;
     [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:@"HideModeIndicator"];
     [self refresh];
 }
-- (BOOL)selected {
-    TISInputSourceRef src=TISCopyCurrentKeyboardInputSource();
-    if(!src) return NO;
-    NSString *bundle=(__bridge NSString *)TISGetInputSourceProperty(src,kTISPropertyBundleID);
-    BOOL ours=[bundle isEqual:SQ_BUNDLE];
-    CFRelease(src);
-    return ours;
+- (BOOL)systemMenuHidden {
+    // The user controls this in Keyboard settings. Never change another
+    // process's preferences. An unknown preference keeps the standard layout.
+    id visible=CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("visible"),CFSTR("com.apple.TextInputMenu")));
+    return [visible isKindOfClass:NSNumber.class] && ![visible boolValue];
+}
+- (NSDictionary *)currentSource {
+    return SQSourceInfo(CFBridgingRelease(TISCopyCurrentKeyboardInputSource()));
+}
+- (NSArray<NSDictionary *> *)availableSources {
+    NSMutableArray *choices=[NSMutableArray array];
+    for(id source in SQKeyboards()) {
+        NSDictionary *entry=SQSourceInfo(source);
+        if(entry) [choices addObject:entry];
+    }
+    return choices;
+}
+- (BOOL)selectSourceID:(NSString *)identifier {
+    for(id source in SQKeyboards()) {
+        if([SQSourceValue(source,kTISPropertyInputSourceID) isEqual:identifier])
+            return TISSelectInputSource((__bridge TISInputSourceRef)source)==noErr;
+    }
+    return NO;
+}
+- (void)changeSource:(NSMenuItem *)sender {
+    NSString *identifier=sender.representedObject;
+    if(![identifier isKindOfClass:NSString.class] || !identifier.length) return;
+    // Re-resolve after menu tracking. A layout can disappear while it is open.
+    if(![identifier isEqual:self.currentSource[@"id"]] && ![self selectSourceID:identifier]) NSBeep();
+    [self refresh];
+}
+- (SQModel *)settingsModel {
+    SQModel *active=self.controller.model;
+    if(active && [self.currentSource[@"ours"] boolValue]) return active;
+    if(!_preferences) _preferences=[[SQModel alloc] initWithPersistence:YES];
+    else [_preferences syncSettings];
+    return _preferences;
+}
+- (void)changeOption:(id)sender {
+    SQInputController *active=self.controller;
+    if(active && [self.currentSource[@"ours"] boolValue]) [active changeOption:sender];
+    else SQToggleOption(self.settingsModel,sender);
+}
+- (void)changeLatin:(id)sender {
+    if(self.menuController==self.controller && [self.currentSource[@"ours"] boolValue])
+        [self.controller changeLatin:sender];
+}
+- (void)showVocabulary:(id)sender {
+    SQModel *model=self.settingsModel;
+    dispatch_async(dispatch_get_main_queue(),^{ SQManageVocabulary(model); });
+}
+- (void)showHelp:(id)sender { SQOpenHelp(); }
+- (void)keyboardSettings:(id)sender {
+    NSURL *url=[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Keyboard-Settings.extension"];
+    if(![NSWorkspace.sharedWorkspace openURL:url]) NSBeep();
+}
+- (void)menuNeedsUpdate:(NSMenu *)menu {
+    [menu removeAllItems];
+    NSDictionary *current=self.currentSource;
+    self.menuController=self.controller;
+    auto add=^(NSString *title,SEL action) {
+        NSMenuItem *item=[menu addItemWithTitle:title action:action keyEquivalent:@""];
+        item.target=self;
+        return item;
+    };
+    for(NSDictionary *source in self.availableSources) {
+        NSMenuItem *item=add(source[@"name"],@selector(changeSource:));
+        item.representedObject=source[@"id"];
+        if([source[@"id"] isEqual:current[@"id"]]) item.state=NSControlStateValueOn;
+    }
+    if(menu.numberOfItems) [menu addItem:NSMenuItem.separatorItem];
+    SQModel *model=self.settingsModel;
+    if([current[@"ours"] boolValue] && self.controller) {
+        NSMenuItem *latin=add(@"英文直打　`",@selector(changeLatin:));
+        latin.state=model->state->latin?NSControlStateValueOn:NSControlStateValueOff;
+    }
+    NSMenu *options=[[NSMenu alloc] initWithTitle:@"速成連打設定"];
+    SQAppendOptions(options,model,self);
+    add(options.title,NULL).submenu=options;
+    add(@"管理個人詞組與排序…",@selector(showVocabulary:));
+    [menu addItem:NSMenuItem.separatorItem];
+    add(@"鍵盤設定…",@selector(keyboardSettings:));
+    add(@"速成連打使用說明",@selector(showHelp:));
 }
 - (void)display:(NSString *)glyph {
     NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
@@ -54,28 +233,39 @@ static SQModeIndicator *modeIndicator;
     if(!_item) {
         _item=[NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
         _item.autosaveName=@"FlowQuickLanguage";
+        _item.menu=[[NSMenu alloc] initWithTitle:@"速成連打"];
+        _item.menu.delegate=self;
+        [self menuNeedsUpdate:_item.menu];
         _item.button.font=[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
     }
     NSStatusBarButton *button=_item.button;
-    NSString *name=[glyph isEqual:@"英"]?@"速成連打 · 英文直打":@"速成連打 · 中文模式";
+    NSString *name=self.label;
     button.title=glyph;
     button.toolTip=name;
     [button setAccessibilityLabel:name];
     if(!_item.visible) _item.visible=YES;
 }
 - (void)refresh {
-    SQModel *model=self.owner;
-    NSString *glyph=model && model->state->latin?@"英":@"中";
-    [self display:self.enabled && self.selected?glyph:nil];
+    NSDictionary *current=self.currentSource;
+    if(!self.enabled || !current) { [self display:nil]; return; }
+    if([current[@"ours"] boolValue]) {
+        SQModel *model=self.controller.model;
+        BOOL latin=model && model->state->latin;
+        self.label=latin?@"速成連打 · 英文直打":@"速成連打 · 中文模式";
+        [self display:latin?@"英":@"中"];
+    } else if(self.systemMenuHidden) {
+        self.label=[current[@"name"] stringByAppendingString:@" · 速成連打選單"];
+        [self display:SQOtherGlyph(current)];
+    } else [self display:nil];
 }
-- (void)activate:(SQModel *)model {
-    self.owner=model;
+- (void)activate:(SQInputController *)controller {
+    self.controller=controller;
     [self refresh];
 }
-- (void)deactivate:(SQModel *)model {
-    // A late callback from the previous document must not change a new one.
-    if(self.owner!=model) return;
-    self.owner=nil;
+- (void)deactivate:(SQInputController *)controller {
+    // Ignore a late notification from the previous text field.
+    if(self.controller!=controller) return;
+    self.controller=nil;
     [self refresh];
 }
 - (void)sourceChanged:(NSNotification *)note {
@@ -85,6 +275,9 @@ static SQModeIndicator *modeIndicator;
     [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(sourceChanged:)
         name:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged object:nil
         suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+    // Refresh after leaving System Settings, including when ABC stays active.
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(sourceChanged:)
+        name:NSWorkspaceDidActivateApplicationNotification object:nil];
     [self refresh];
 }
 @end
@@ -96,11 +289,7 @@ static SQModeIndicator *modeIndicator;
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
-@interface SQInputController : IMKInputController
-@end
-
 @implementation SQInputController {
-    SQModel *_model;
     SQFloating *_panel, *_modeHint;
     NSTextField *_modeLabel;
     NSUInteger _hintNumber;
@@ -129,14 +318,14 @@ static SQModeIndicator *modeIndicator;
     _model->state->reset();
     [self hidePalettes];
     _model->state->latin=false;
-    [modeIndicator activate:_model];
+    [modeIndicator activate:self];
     [(id<IMKTextInput>)client overrideKeyboardWithKeyboardNamed:@"com.apple.keylayout.US"];
 }
 - (void)deactivateServer:(id)client {
     [self commitComposition:client];
     [self hidePalettes];
     _model->state->latin=false;
-    [modeIndicator deactivate:_model];
+    [modeIndicator deactivate:self];
 }
 - (void)hidePalettes {
     [_panel orderOut:nil];
@@ -154,7 +343,7 @@ static SQModeIndicator *modeIndicator;
     }
 }
 - (void)inputControllerWillClose {
-    [modeIndicator deactivate:_model];
+    [modeIndicator deactivate:self];
     [_model cancelShiftTap];
     [_modeHint orderOut:nil]; _modeHint=nil; _modeLabel=nil;
     [_panel orderOut:nil]; _panel=nil; _bar=nil; _material=nil;
@@ -274,7 +463,7 @@ static SQModeIndicator *modeIndicator;
     if(event.type==NSEventTypeFlagsChanged) {
         if(tapped) {
             [self apply:[_model input:"shiftTap"] to:sender];
-            [modeIndicator activate:_model];
+            [modeIndicator activate:self];
             [self showModeForClient:sender];
         }
         return NO;
@@ -302,7 +491,7 @@ static SQModeIndicator *modeIndicator;
         return NO;
     }
     [self apply:r to:sender];
-    if(wasEnglish!=_model->state->latin) [modeIndicator activate:_model];
+    if(wasEnglish!=_model->state->latin) [modeIndicator activate:self];
     return YES;
 }
 - (id)composedString:(id)sender { return SQText(_model->state->marked()); }
@@ -331,28 +520,15 @@ static SQModeIndicator *modeIndicator;
         item.state=value?NSControlStateValueOn:NSControlStateValueOff;
     };
     option(@"英文直打　`",@selector(changeLatin:),_model->state->latin);
-    option(@"左 Shift 切換中英文",@selector(changeLeftShift:),_model.leftShiftEnabled);
     option(@"在選單列顯示中／英",@selector(changeIndicator:),modeIndicator.enabled);
-    option(@"中英混打",@selector(changeMixed:),_model->state->mixed);
-    option(@"近鍵建議",@selector(changeCorrection:),_model->state->correction);
-    option(@"易混字根",@selector(changeVariants:),_model->state->variants);
-    option(@"漏碼辨認",@selector(changeMissing:),_model->state->missing);
-    option(@"延伸字詞",@selector(changeExtensions:),_model->state->extensions);
-    option(@"聯想字",@selector(changeAssociations:),_model->state->associations);
+    SQAppendOptions(m,_model,nil);
     [m addItem:NSMenuItem.separatorItem];
-    option(@"常用字詞置前",@selector(changeLearning:),_model->state->learning);
-    option(@"學習個人詞組",@selector(changePhrases:),_model->state->learnPhrases);
     [m addItemWithTitle:@"管理個人詞組與排序…" action:@selector(showVocabulary:) keyEquivalent:@""];
-    [m addItem:NSMenuItem.separatorItem];
-    option(@"空白選首項（關閉時翻頁）",@selector(changeSpace:),_model->state->spaceSelectsFirst);
-    option(@"經典灰框候選窗",@selector(changeStyle:),_model.classic);
-    [m addItem:NSMenuItem.separatorItem];
     [m addItemWithTitle:@"速成連打使用說明" action:@selector(showHelp:) keyEquivalent:@""];
     return m;
 }
-- (void)updateOptions {
-    [_model cancelShiftTap];
-    [_model saveSettings]; _model->state->refresh();
+- (void)changeOption:(id)sender {
+    if(!SQToggleOption(_model,sender)) return;
     if(!_model->state->raw.empty() || _model->state->associating()) [self showForClient:self.client];
     else [self hidePalettes];
 }
@@ -360,32 +536,14 @@ static SQModeIndicator *modeIndicator;
     [_model cancelShiftTap];
     auto r=[_model input:"`"];
     [self apply:r to:self.client];
-    [modeIndicator activate:_model];
+    [modeIndicator activate:self];
 }
 - (void)changeIndicator:(id)sender { modeIndicator.enabled=!modeIndicator.enabled; }
-- (void)changeLeftShift:(id)sender { _model.leftShiftEnabled=!_model.leftShiftEnabled; [self updateOptions]; }
-- (void)changeMixed:(id)sender { _model->state->mixed=!_model->state->mixed; [self updateOptions]; }
-- (void)changeCorrection:(id)sender { _model->state->correction=!_model->state->correction; [self updateOptions]; }
-- (void)changeMissing:(id)sender { _model->state->missing=!_model->state->missing; [self updateOptions]; }
-- (void)changeExtensions:(id)sender { _model->state->extensions=!_model->state->extensions; [self updateOptions]; }
-- (void)changeVariants:(id)sender { _model->state->variants=!_model->state->variants; [self updateOptions]; }
-- (void)changeAssociations:(id)sender { _model->state->associations=!_model->state->associations; [self updateOptions]; }
-- (void)changePhrases:(id)sender {
-    _model->state->clearTrials();
-    _model->state->learnPhrases=!_model->state->learnPhrases;
-    [self updateOptions];
-}
-- (void)changeStyle:(id)sender { _model.classic=!_model.classic; [self updateOptions]; }
-- (void)changeSpace:(id)sender { _model->state->spaceSelectsFirst=!_model->state->spaceSelectsFirst; [self updateOptions]; }
-- (void)changeLearning:(id)sender { _model->state->learning=!_model->state->learning; [self updateOptions]; }
 - (void)showVocabulary:(id)sender {
     SQModel *model=_model;
     dispatch_async(dispatch_get_main_queue(),^{ SQManageVocabulary(model); });
 }
-- (void)showHelp:(id)sender {
-    NSURL *help=[NSBundle.mainBundle URLForResource:@"使用說明" withExtension:@"html"];
-    if(help) [NSWorkspace.sharedWorkspace openURL:help];
-}
+- (void)showHelp:(id)sender { SQOpenHelp(); }
 @end
 
 int main(int argc,const char **argv) {

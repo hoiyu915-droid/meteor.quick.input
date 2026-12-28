@@ -6,9 +6,21 @@
 
 @interface ModeDisplay : SQModeIndicator
 @property(nonatomic) BOOL selected;
+@property(nonatomic) BOOL systemMenuHidden;
+@property(nonatomic) NSInteger selections;
 @property(nonatomic,copy) NSString *glyph;
 @end
 @implementation ModeDisplay
+- (NSArray<NSDictionary *> *)availableSources {
+    return @[@{@"id":@"com.apple.keylayout.ABC",@"name":@"ABC",@"ours":@NO},
+             @{@"id":@"test.quick",@"name":@"速成連打",@"ours":@YES}];
+}
+- (NSDictionary *)currentSource { return self.availableSources[self.selected?1:0]; }
+- (BOOL)selectSourceID:(NSString *)identifier {
+    self.selections++;
+    self.selected=[identifier isEqual:@"test.quick"];
+    return YES;
+}
 - (void)display:(NSString *)glyph { self.glyph=glyph; }
 @end
 
@@ -31,9 +43,24 @@
 @end
 
 #define VERIFY(x) do { if(!(x)){fprintf(stderr,"FAIL modes %d %s\n",__LINE__,#x); return false;} } while(false)
+static id testSourceValue(id record,CFStringRef key) {
+    return record[(__bridge NSString *)key];
+}
 bool testInputModes() {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    auto source=^(NSString *bundle,CFStringRef type,BOOL canSelect) {
+        return @{(__bridge NSString *)kTISPropertyBundleID:bundle,
+                 (__bridge NSString *)kTISPropertyInputSourceType:(__bridge NSString *)type,
+                 (__bridge NSString *)kTISPropertyInputSourceIsSelectCapable:@(canSelect)};
+    };
+    id abc=source(@"test.abc",kTISTypeKeyboardLayout,YES);
+    id quick=source(@"test.quick",kTISTypeKeyboardInputMode,YES);
+    id parent=source(@"test.quick",kTISTypeKeyboardInputMethodModeEnabled,NO);
+    id cached=source(@"test.removed",kTISTypeKeyboardInputMode,YES);
+    id single=source(@"test.single",kTISTypeKeyboardInputMethodWithoutModes,YES);
+    NSArray *onlyActive=SQSelectableKeyboards(@[abc,cached,quick,single,parent],testSourceValue);
+    VERIFY(([onlyActive isEqual:@[abc,quick,single]]));
     ModeClient *view=[[ModeClient alloc] initWithFrame:NSMakeRect(0,0,500,60)];
     view.richText=NO;
     ModeController *controller=[[ModeController alloc] init];
@@ -82,13 +109,76 @@ bool testInputModes() {
     [controller activateServer:view];
     VERIFY([display.glyph isEqual:@"中"] && type("onmk1"));
     VERIFY([view.string isEqual:@"這是Hello今天"] && !view.hasMarkedText && !view.window);
-    SQModel *next=[[SQModel alloc] initWithPersistence:NO];
-    next->state->latin=true;
+    ModeController *next=[ModeController new];
+    SQModel *nextModel=[[SQModel alloc] initWithPersistence:NO];
+    [next setValue:nextModel forKey:@"model"];
+    nextModel->state->latin=true;
     [display activate:next];
     [controller deactivateServer:view];
-    VERIFY([display.glyph isEqual:@"英"] && display.owner==next);
+    VERIFY([display.glyph isEqual:@"英"] && display.controller==next);
     [display deactivate:next];
     VERIFY([display.glyph isEqual:@"中"]);
+    NSMenu *menu=[[NSMenu alloc] initWithTitle:@"試用"];
+    display.systemMenuHidden=YES;
+    [controller activateServer:view];
+    [display menuNeedsUpdate:menu];
+    VERIFY([menu itemWithTitle:@"速成連打"].state==NSControlStateValueOn);
+    VERIFY([menu itemWithTitle:@"ABC"].state==NSControlStateValueOff);
+    VERIFY([menu itemWithTitle:@"管理個人詞組與排序…"].target==display);
+    VERIFY([menu itemWithTitle:@"鍵盤設定…"].target==display);
+    auto click=^(NSMenu *m,NSString *title) {
+        NSMenuItem *i=[m itemWithTitle:title];
+        return i.target==display && i.action && [NSApp sendAction:i.action to:i.target from:i];
+    };
+    VERIFY(click(menu,@"速成連打") && display.selections==0);
+    VERIFY(click(menu,@"英文直打　`") && model->state->latin && [display.glyph isEqual:@"英"]);
+    [display menuNeedsUpdate:menu];
+    VERIFY([menu itemWithTitle:@"英文直打　`"].state==NSControlStateValueOn);
+    NSMenu *options=[menu itemWithTitle:@"速成連打設定"].submenu;
+    VERIFY(options && ![options itemWithTitle:@"在選單列顯示中／英"]);
+    VERIFY(click(options,@"左 Shift 切換中英文") && !model.leftShiftEnabled);
+    NSMenuItem *native=[[controller menu] itemWithTitle:@"左 Shift 切換中英文"];
+    VERIFY(native && native.state==NSControlStateValueOff);
+    [controller changeOption:@{kIMKCommandMenuItemName:native}];
+    VERIFY(model.leftShiftEnabled);
+    for(NSMenuItem *item in options.itemArray) {
+        if(item.isSeparatorItem) continue;
+        NSMenuItem *original=[[controller menu] itemWithTitle:item.title];
+        VERIFY(original && original.tag==item.tag && original.state==item.state);
+        VERIFY(click(options,item.title));
+        VERIFY([[controller menu] itemWithTitle:item.title].state!=original.state);
+        VERIFY(click(options,item.title));
+        VERIFY([[controller menu] itemWithTitle:item.title].state==original.state);
+    }
+    VERIFY(click(menu,@"ABC") && display.selections==1 && [display.glyph isEqual:@"A"]);
+    // A delayed user action on the old menu must not touch the previous client.
+    VERIFY(click(menu,@"英文直打　`") && model->state->latin);
+    [controller deactivateServer:view];
+    [display menuNeedsUpdate:menu];
+    VERIFY([display.glyph isEqual:@"A"] && [display.label containsString:@"ABC"]);
+    VERIFY([menu itemWithTitle:@"ABC"].state==NSControlStateValueOn);
+    VERIFY(![menu itemWithTitle:@"英文直打　`"]);
+    options=[menu itemWithTitle:@"速成連打設定"].submenu;
+    BOOL previous=display.settingsModel.classic;
+    VERIFY(click(options,@"經典灰框候選窗"));
+    VERIFY(display.settingsModel.classic!=previous && !model.classic);
+    VERIFY(click(options,@"經典灰框候選窗") && display.settingsModel.classic==previous);
+    VERIFY(click(menu,@"速成連打") && display.selections==2 && [display.glyph isEqual:@"中"]);
+    [controller activateServer:view];
+    [display menuNeedsUpdate:menu];
+    [display activate:next];
+    VERIFY(click(menu,@"英文直打　`") && nextModel->state->latin && !model->state->latin);
+    [display activate:controller];
+    VERIFY(tap() && [display.glyph isEqual:@"英"] && tap() && [display.glyph isEqual:@"中"]);
+    display.selected=NO;
+    display.systemMenuHidden=NO;
+    [display refresh];
+    VERIFY(!display.glyph);
+    display.systemMenuHidden=YES;
+    [display refresh];
+    VERIFY([display.glyph isEqual:@"A"]);
+    VERIFY([SQOtherGlyph(@{@"name":@"倉頡"}) isEqual:@"倉"]);
+    VERIFY([SQOtherGlyph(@{@"name":@"中文"}) isEqual:@"⌨"]);
     modeIndicator=nil;
     return true;
 }
