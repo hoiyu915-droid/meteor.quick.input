@@ -17,7 +17,9 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
 
 @implementation SQInputController {
     SQModel *_model;
-    SQFloating *_panel;
+    SQFloating *_panel, *_modeHint;
+    NSTextField *_modeLabel;
+    NSUInteger _hintNumber;
     SQBar *_bar;
     NSVisualEffectView *_material;
     BOOL _changing;
@@ -31,6 +33,12 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
         _model=[[SQModel alloc] initWithPersistence:![host isEqual:@"local.flowquick.IntegrationCheck"]];
     }
     return self;
+}
+- (NSUInteger)recognizedEvents:(id)sender {
+    // With flagsChanged in the mask IMK no longer commits on outside
+    // clicks for us. Observe the client's clicks and pass them through.
+    return NSEventMaskKeyDown | NSEventMaskFlagsChanged |
+           NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown;
 }
 - (void)activateServer:(id)client {
     [_model syncSettings];
@@ -46,6 +54,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
 }
 - (void)hidePalettes {
     [_panel orderOut:nil];
+    [_modeHint orderOut:nil];
     if(_model && !_changing) _model->state->dismissAssociations();
 }
 // Check only the selection coordinates, never the client's document text.
@@ -59,6 +68,8 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     }
 }
 - (void)inputControllerWillClose {
+    [_model cancelShiftTap];
+    [_modeHint orderOut:nil]; _modeHint=nil; _modeLabel=nil;
     [_panel orderOut:nil]; _panel=nil; _bar=nil; _material=nil;
     _model->state->reset();
     [super inputControllerWillClose];
@@ -90,6 +101,10 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     }
     [_bar displayState:_model];
     _material.layer.cornerRadius=_model.classic?0:10;
+    [self positionPanel:_panel client:client size:NSMakeSize(_bar.desiredWidth,_bar.desiredHeight)];
+    [_bar layoutSubtreeIfNeeded]; [_panel orderFrontRegardless];
+}
+- (void)positionPanel:(SQFloating *)panel client:(id<IMKTextInput>)client size:(NSSize)size {
     NSRect line=NSZeroRect;
     [client attributesForCharacterIndex:0 lineHeightRectangle:&line];
     if((line.origin.x==0 && line.origin.y==0 && line.size.height==0) ||
@@ -97,14 +112,45 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     NSScreen *screen=NSScreen.mainScreen;
     for(NSScreen *s in NSScreen.screens) if(NSPointInRect(line.origin,s.frame)) { screen=s; break; }
     NSRect bounds=NSInsetRect(screen.visibleFrame,4,4);
-    const CGFloat width=MIN(_bar.desiredWidth,NSWidth(bounds)), height=_bar.desiredHeight;
+    const CGFloat width=MIN(size.width,NSWidth(bounds)), height=size.height;
     CGFloat x=MAX(NSMinX(bounds),MIN(line.origin.x,NSMaxX(bounds)-width));
     CGFloat y=NSMinY(line)-height-5;
     if(y<NSMinY(bounds)) y=NSMaxY(line)+5;
     y=MAX(NSMinY(bounds),MIN(y,NSMaxY(bounds)-height));
-    _panel.level=MAX(NSFloatingWindowLevel, (NSInteger)[client windowLevel]+1);
-    [_panel setFrame:NSMakeRect(round(x),round(y),width,height) display:YES];
-    [_bar layoutSubtreeIfNeeded]; [_panel orderFrontRegardless];
+    panel.level=MAX(NSFloatingWindowLevel, (NSInteger)[client windowLevel]+1);
+    [panel setFrame:NSMakeRect(round(x),round(y),width,height) display:YES];
+}
+// Separate from the fixed-width candidate bar. Never take focus or clicks.
+- (void)showModeForClient:(id<IMKTextInput>)client {
+    if(!_modeHint) {
+        _modeHint=[[SQFloating alloc] initWithContentRect:NSMakeRect(0,0,80,30)
+            styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        _modeHint.releasedWhenClosed=NO;
+        _modeHint.opaque=NO; _modeHint.backgroundColor=NSColor.clearColor;
+        _modeHint.hasShadow=YES; _modeHint.ignoresMouseEvents=YES;
+        _modeHint.hidesOnDeactivate=NO; _modeHint.animationBehavior=NSWindowAnimationBehaviorNone;
+        _modeHint.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|
+            NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorTransient|
+            NSWindowCollectionBehaviorIgnoresCycle;
+        NSVisualEffectView *effect=[[NSVisualEffectView alloc] initWithFrame:_modeHint.contentView.bounds];
+        effect.material=NSVisualEffectMaterialPopover; effect.state=NSVisualEffectStateActive;
+        effect.wantsLayer=YES; effect.layer.cornerRadius=9; effect.layer.masksToBounds=YES;
+        _modeHint.contentView=effect;
+        _modeLabel=[NSTextField labelWithString:@""];
+        _modeLabel.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+        _modeLabel.frame=NSMakeRect(2,6,76,18); _modeLabel.alignment=NSTextAlignmentCenter;
+        [effect addSubview:_modeLabel];
+    }
+    _modeLabel.stringValue=_model->state->latin?@"英文直打":@"中文速成";
+    [self positionPanel:_modeHint client:client size:NSMakeSize(80,30)];
+    [_modeHint orderFrontRegardless];
+    const NSUInteger number=++_hintNumber;
+    __weak SQInputController *weakSelf=self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,650*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        SQInputController *owner=weakSelf;
+        if(owner && owner->_hintNumber==number) [owner->_modeHint orderOut:nil];
+    });
 }
 - (void)apply:(const Result &)result to:(id<IMKTextInput>)client {
     if(!client) return;
@@ -127,6 +173,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     } @finally { _changing=NO; }
 }
 - (void)picked:(NSInteger)slot {
+    [_model cancelShiftTap];
     [self checkAssociationCaret:self.client];
     if(!_model->state->raw.empty() || _model->state->associating()) {
         Result r=slot<0 ? [_model input:slot==-1?"previous":"next"] :
@@ -135,7 +182,22 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     }
 }
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
-    if(_changing || !event || event.type!=NSEventTypeKeyDown || !sender) return NO;
+    if(_changing || !_model || !event || !sender) return NO;
+    const BOOL tapped=[_model observeShift:event];
+    if(event.type==NSEventTypeFlagsChanged) {
+        if(tapped) {
+            [self apply:[_model input:"shiftTap"] to:sender];
+            [self showModeForClient:sender];
+        }
+        return NO;
+    }
+    if(_modeHint.isVisible) [_modeHint orderOut:nil];
+    if(event.type==NSEventTypeLeftMouseDown || event.type==NSEventTypeRightMouseDown ||
+       event.type==NSEventTypeOtherMouseDown) {
+        [self commitComposition:sender];
+        return NO;
+    }
+    if(event.type!=NSEventTypeKeyDown) return NO;
     [self checkAssociationCaret:sender];
     const std::string key=SQKey(event);
     if(key.empty()) {
@@ -159,6 +221,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
 }
 - (void)commitComposition:(id)sender {
     if(_changing || !_model) return;
+    [_model cancelShiftTap];
     if(!_model->state->raw.empty()) {
         auto r=_model->state->finish();
         [self apply:r to:sender?:self.client];
@@ -166,6 +229,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     [self hidePalettes];
 }
 - (void)cancelComposition {
+    [_model cancelShiftTap];
     if(_changing || !_model || (_model->state->raw.empty() && !_model->state->associating())) return;
     auto result=[_model input:"esc"];
     [self apply:result to:self.client];
@@ -177,6 +241,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
         item.state=value?NSControlStateValueOn:NSControlStateValueOff;
     };
     option(@"英文直打　`",@selector(changeLatin:),_model->state->latin);
+    option(@"左 Shift 切換中英文",@selector(changeLeftShift:),_model.leftShiftEnabled);
     option(@"中英混打",@selector(changeMixed:),_model->state->mixed);
     option(@"近鍵建議",@selector(changeCorrection:),_model->state->correction);
     option(@"易混字根",@selector(changeVariants:),_model->state->variants);
@@ -195,11 +260,13 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     return m;
 }
 - (void)updateOptions {
+    [_model cancelShiftTap];
     [_model saveSettings]; _model->state->refresh();
     if(!_model->state->raw.empty() || _model->state->associating()) [self showForClient:self.client];
     else [self hidePalettes];
 }
-- (void)changeLatin:(id)sender { auto r=[_model input:"`"]; [self apply:r to:self.client]; }
+- (void)changeLatin:(id)sender { [_model cancelShiftTap]; auto r=[_model input:"`"]; [self apply:r to:self.client]; }
+- (void)changeLeftShift:(id)sender { _model.leftShiftEnabled=!_model.leftShiftEnabled; [self updateOptions]; }
 - (void)changeMixed:(id)sender { _model->state->mixed=!_model->state->mixed; [self updateOptions]; }
 - (void)changeCorrection:(id)sender { _model->state->correction=!_model->state->correction; [self updateOptions]; }
 - (void)changeMissing:(id)sender { _model->state->missing=!_model->state->missing; [self updateOptions]; }

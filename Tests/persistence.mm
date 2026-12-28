@@ -28,6 +28,48 @@ static bool testAssociationSequence() {
     return output=="香港人，怎麼樣，今天天氣很好。" && model->state->marked().empty() &&
         model->state->choices.empty() && model->state->phrases.empty();
 }
+// These events are only delivered to this isolated model, never posted.
+static bool testLeftShift() {
+    SQModel *m=[[SQModel alloc] initWithPersistence:NO];
+    auto flags=[&](NSUInteger code,NSUInteger f,double time) {
+        NSEvent *e=[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
+            modifierFlags:f timestamp:time windowNumber:0 context:nil characters:@""
+            charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code];
+        return [m observeShift:e];
+    };
+    constexpr auto shift=NSEventModifierFlagShift;
+    auto down=[&]{return flags(kVK_Shift,shift,10);};
+    auto up=[&]{return flags(kVK_Shift,0,10.1);};
+    if(!m.leftShiftEnabled || up() || down() || !up() || up()) return false;
+    if(down() || flags(kVK_Shift,0,10.31) || down() || flags(kVK_Shift,0,9.9)) return false;
+    if(flags(kVK_RightShift,shift,10) || flags(kVK_RightShift,0,10.1)) return false;
+    if(down() || flags(kVK_RightShift,shift,10.02) || flags(kVK_RightShift,shift,10.04) || up()) return false;
+    if(flags(kVK_RightShift,shift,10) || down() || flags(kVK_RightShift,shift,10.05) || up()) return false;
+    if(flags(0,shift,10) || flags(0,0,10.1)) return false;
+    if(down() || down() || !up() || up()) return false;
+    if(down()) return false;
+    [m cancelShiftTap];
+    if(up()) return false;
+    for(auto other:{NSEventModifierFlagControl,NSEventModifierFlagCommand,
+                    NSEventModifierFlagFunction,NSEventModifierFlagOption}) {
+        if(flags(kVK_Shift,shift|other,10) || flags(kVK_Shift,other,10.1)) return false;
+        if(down() || flags(kVK_Command,shift|other,10.02) || flags(kVK_Command,shift,10.04) || up()) return false;
+    }
+    const UInt16 keyCodes[]={kVK_ANSI_A,kVK_ANSI_1,kVK_Space,kVK_Return,kVK_LeftArrow,kVK_Escape};
+    for(UInt16 code:keyCodes) {
+        NSEvent *key=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+            modifierFlags:shift timestamp:10.04 windowNumber:0 context:nil characters:@"A"
+            charactersIgnoringModifiers:@"a" isARepeat:NO keyCode:code];
+        if(down() || [m observeShift:key] || up()) return false;
+    }
+    NSEvent *click=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint
+        modifierFlags:shift timestamp:10.04 windowNumber:0 context:nil eventNumber:1 clickCount:1 pressure:1];
+    if(down() || [m observeShift:click] || up()) return false;
+    m.leftShiftEnabled=NO;
+    if(down() || up()) return false;
+    m.leftShiftEnabled=YES;
+    return !down() && up();
+}
 // Exercise the same US layout that the IMK controller uses. These are local
 // objects for SQKey; no events are posted and the active layout never changes.
 static bool testPunctuationKeys() {
@@ -77,11 +119,13 @@ int main(int argc,const char **argv) {
         auto &s=*model->state;
         const std::string stage=argv[1];
         if(stage=="once") {
+            CHECK(testLeftShift());
+            printf("PASS solo left Shift, hold, right Shift, shortcuts, clicks, focus and toggle\n");
             CHECK(testPunctuationKeys());
             CHECK(SQAttributes(nil,NSColor.labelColor)[NSForegroundColorAttributeName]);
             CHECK(testAssociationSequence());
             printf("PASS isolated model sequence, page turning, punctuation and continuous associations\n");
-            CHECK(s.associations && s.variants);
+            CHECK(s.associations && s.variants && model.leftShiftEnabled);
             printf("PASS macOS US key layout, apostrophe separator, paired single and double quotes\n");
             CHECK(s.phrases.empty() && s.counts.empty() && s.trials.empty());
             type(model,"qojd"); choose(model,"挑"); choose(model,"字");
@@ -107,12 +151,14 @@ int main(int argc,const char **argv) {
             [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.45]];
             CHECK([prefs dictionaryForKey:@"PersonalPhrases"].count==2);
             CHECK([prefs dictionaryForKey:@"ChoiceCounts"].count==4);
+            model.leftShiftEnabled=NO;
             s.extensions=false; s.missing=true; s.associations=false; s.variants=true; [model saveSettings];
         } else if(stage=="reload") {
             CHECK(!s.extensions && s.missing && s.learnPhrases);
-            CHECK(!s.associations && s.variants);
+            CHECK(!s.associations && s.variants && !model.leftShiftEnabled);
             type(model,"opii"); CHECK(s.choices.front().kind==Kind::Variant);
             [model input:"esc"];
+            model.leftShiftEnabled=YES;
             s.associations=true; s.variants=false; [model saveSettings];
             CHECK(s.phrases.size()==2 && s.counts.size()==4);
             type(model,"qojd"); CHECK(s.choices.front().text=="挑字");
@@ -120,7 +166,7 @@ int main(int argc,const char **argv) {
             CHECK(s.choices.front().text=="提案" && s.phrases.size()==1 && s.counts.size()==4);
             CHECK(s.phrases.count("yrdeqnjd|這樣打字"));
         } else if(stage=="delete-rank") {
-            CHECK(s.associations && !s.variants);
+            CHECK(s.associations && !s.variants && model.leftShiftEnabled);
             type(model,"opii");
             CHECK(std::none_of(s.choices.begin(),s.choices.end(),[](auto &c){return c.kind==Kind::Variant;}));
             [model input:"esc"];

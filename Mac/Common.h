@@ -4,7 +4,7 @@
 #include <memory>
 #define SQ_BUNDLE @"local.flowquick.inputmethod.FlowQuick"
 #define SQ_MODE @"local.flowquick.inputmethod.FlowQuick.Quick"
-#define SQ_VERSION @"1.3.1"
+#define SQ_VERSION @"1.3.2"
 #define SQ_FILE @"FlowQuick.app"
 static inline NSString *SQText(const std::string &text) {
     return [NSString stringWithUTF8String:text.c_str()] ?: @"";
@@ -34,7 +34,11 @@ std::string SQKey(NSEvent *event);
     std::unique_ptr<quick::Session> state;
 }
 @property(nonatomic) BOOL classic;
+@property(nonatomic) BOOL leftShiftEnabled;
 - (instancetype)initWithPersistence:(BOOL)persist;
+// A tap is only complete on release. Never consume the modifier itself.
+- (BOOL)observeShift:(NSEvent *)event;
+- (void)cancelShiftTap;
 - (quick::Result)input:(const std::string &)key;
 - (quick::Result)pick:(NSUInteger)index;
 - (void)saveSettings;

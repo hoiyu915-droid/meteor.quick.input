@@ -34,6 +34,7 @@ NSView *SQVocabularyPreview(SQModel *,BOOL);
     [self accept:result];
 }
 - (void)slot:(NSInteger)slot {
+    [self.model cancelShiftTap];
     if(slot<0) [self performInput:slot==-1?"previous":"next"];
     else {
         Result r=[self.model pick:self.model->state->page()*9+slot];
@@ -42,6 +43,7 @@ NSView *SQVocabularyPreview(SQModel *,BOOL);
     [self.window makeFirstResponder:self];
 }
 - (void)showExample:(NSString *)keys {
+    [self.model cancelShiftTap];
     if(self.hasMarkedText) [self performInput:"esc"];
     self.model->state->breakSequence();
     self.model->state->latin=false;
@@ -50,7 +52,16 @@ NSView *SQVocabularyPreview(SQModel *,BOOL);
     [self accept:Result{}];
     [self.window makeFirstResponder:self];
 }
+- (void)flagsChanged:(NSEvent *)event {
+    if([self.model observeShift:event]) [self performInput:"shiftTap"];
+    [super flagsChanged:event];
+}
+- (BOOL)resignFirstResponder {
+    [self.model cancelShiftTap];
+    return [super resignFirstResponder];
+}
 - (void)keyDown:(NSEvent *)event {
+    [self.model observeShift:event];
     auto key=SQKey(event);
     NSEventModifierFlags flags=event.modifierFlags;
     if(key.empty() && !(flags & (NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagControl))) {
@@ -81,11 +92,13 @@ NSView *SQVocabularyPreview(SQModel *,BOOL);
     [super keyDown:event];
 }
 - (void)mouseDown:(NSEvent *)event {
+    [self.model cancelShiftTap];
     if(self.model->state->associating()) [self performInput:"esc"];
     if(!self.model->state->raw.empty()) [self performInput:self.model->state->punctuating()?"return":"raw"];
     [super mouseDown:event];
 }
 - (void)paste:(id)sender {
+    [self.model cancelShiftTap];
     if(self.model->state->associating()) [self performInput:"esc"];
     if(!self.model->state->raw.empty()) [self performInput:self.model->state->punctuating()?"return":"raw"];
     [super pasteAsPlainText:sender];
@@ -228,7 +241,7 @@ static NSTextField *label(NSView *root,NSString *str,CGFloat x,CGFloat y,CGFloat
 - (void)refresh {
     [_bar displayState:_model];
     Session &s=*_model->state;
-    _caption.stringValue=s.latin?@"英文直打　·　按 Esc 回到速成":@"試打時的選字紀錄只保留到視窗關閉。";
+    _caption.stringValue=s.latin?@"英文直打　·　短按左 Shift 或按 Esc 回到速成":@"短按左 Shift 切換中英文　·　試打紀錄只保留到視窗關閉";
     _hint.stringValue=@"空白或 ↓ 下一頁，↑ 上一頁，1–9 選字，0 保留原文。試試漏一碼的 onm，或用 qojd 學習「挑字」。";
     if(s.punctuating()) _hint.stringValue=@"1 全形、2 半形，也可以選其他括號。直接繼續打字就會確認反白的符號。";
     if(s.raw=="m") _hint.stringValue=@"「一」是單碼字。帶 ＋ 的字詞是延伸建議，移動滑鼠到候選上可以看完整碼。";
@@ -243,11 +256,13 @@ static NSTextField *label(NSView *root,NSString *str,CGFloat x,CGFloat y,CGFloat
     if(s.raw=="ha") _hint.stringValue=@"先選「香」，再從聯想字選「港」和「人」。不用輸入後兩個字的速成碼。";
     if(s.raw=="opii") _hint.stringValue=@"「怎」的正碼是 hp。用 opii 也可以選「怎麼」，再從聯想字選「樣」或「辦」。";
     if(s.associating()) _hint.stringValue=@"按 1–9 或點選接下一個字。直接打碼可略過聯想，按 Esc 收起後可輸入數字。";
+    if(s.latin) _hint.stringValue=@"按住 Shift 配合字母可輸入大寫。想改回中文，也可以直接點下方的例子。";
     for(SQExampleButton *b in _examples) { b.current=[b.keys isEqual:SQText(s.raw)]; [b setNeedsDisplay:YES]; }
 }
 - (void)example:(SQExampleButton *)sender { [_trial showExample:sender.keys]; }
 - (void)history:(id)sender { SQManageVocabulary(_model); }
 - (void)clear:(id)sender {
+    [_model cancelShiftTap];
     if(_trial.hasMarkedText) [_trial performInput:"esc"];
     _model->state->reset(); _trial.string=@""; [_window makeFirstResponder:_trial]; [self refresh];
 }
@@ -297,6 +312,7 @@ static NSTextField *label(NSView *root,NSString *str,CGFloat x,CGFloat y,CGFloat
 - (void)applicationDidBecomeActive:(NSNotification *)note {
     if(_window && !_timer) [self updateInstallState];
 }
+- (void)applicationDidResignActive:(NSNotification *)note { [_model cancelShiftTap]; }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
 @end
 
@@ -424,7 +440,35 @@ int main(int argc,const char **argv) {
                 [app.trial performInput:std::string(1,key)];
             if(![app.trial.string isEqual:@"怎麼樣，為什麼，今天天氣很好。"] ||
                app.trial.hasMarkedText || !app.model->state->choices.empty()) return 30;
-            printf("PASS AppKit layout, punctuation, prefix/suffix, paging, repeat learning, removal, root aliases and continuous associations\n"); return 0;
+            [app clear:nil];
+            // Deliver directly to the hidden trial view. No keyboard events
+            // are posted to the system or the user's foreground client.
+            auto shift=[&](BOOL down) {
+                [app.trial flagsChanged:[NSEvent keyEventWithType:NSEventTypeFlagsChanged
+                    location:NSZeroPoint modifierFlags:down?NSEventModifierFlagShift:0
+                    timestamp:down?1.0:1.1 windowNumber:0 context:nil characters:@""
+                    charactersIgnoringModifiers:@"" isARepeat:NO keyCode:kVK_Shift]];
+            };
+            auto letter=[&](NSString *ch, UInt16 code, BOOL shifted) {
+                [app.trial keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                    modifierFlags:shifted?NSEventModifierFlagShift:0 timestamp:1.05 windowNumber:0
+                    context:nil characters:ch charactersIgnoringModifiers:ch.lowercaseString isARepeat:NO keyCode:code]];
+            };
+            [app.trial showExample:@"Hello"];
+            shift(YES); shift(NO);
+            if(!app.model->state->latin || ![app.trial.string isEqual:@"Hello"] || app.trial.hasMarkedText) return 32;
+            letter(@",",kVK_ANSI_Comma,NO); letter(@" ",kVK_Space,NO);
+            shift(YES); letter(@"M",kVK_ANSI_M,YES); shift(NO);
+            letter(@"a",kVK_ANSI_A,NO); letter(@"c",kVK_ANSI_C,NO);
+            shift(YES); letter(@"!",kVK_ANSI_1,YES); shift(NO);
+            if(!app.model->state->latin || ![app.trial.string isEqual:@"Hello, Mac!"] ||
+               !app.model->state->choices.empty() || app.trial.hasMarkedText) return 33;
+            capture(content,[folder stringByAppendingPathComponent:@"english.png"]);
+            shift(YES); shift(NO);
+            for(char k:std::string("onmk1")) [app.trial performInput:std::string(1,k)];
+            if(app.model->state->latin || ![app.trial.string isEqual:@"Hello, Mac!今天"] ||
+               app.trial.hasMarkedText) return 34;
+            printf("PASS AppKit layout, punctuation, prefix/suffix, paging, repeat learning, removal, root aliases, continuous associations and left Shift\n"); return 0;
         }
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.delegate=app; [NSApp run];
