@@ -91,6 +91,9 @@ PhraseBook &sharedPhrases() {
     state->correction=![ud boolForKey:@"DisableCorrection"];
     state->missing=![ud boolForKey:@"DisableMissing"];
     state->extensions=![ud boolForKey:@"DisableExtensions"];
+    state->associations=![ud boolForKey:@"DisableAssociations"];
+    state->variants=![ud boolForKey:@"DisableVariants"];
+    if(!state->associations) state->dismissAssociations();
     state->learnPhrases=![ud boolForKey:@"DisablePhrases"];
     if(!state->learnPhrases) state->clearTrials();
     state->mixed=![ud boolForKey:@"DisableMixed"];
@@ -104,6 +107,8 @@ PhraseBook &sharedPhrases() {
     [ud setBool:!state->correction forKey:@"DisableCorrection"];
     [ud setBool:!state->missing forKey:@"DisableMissing"];
     [ud setBool:!state->extensions forKey:@"DisableExtensions"];
+    [ud setBool:!state->associations forKey:@"DisableAssociations"];
+    [ud setBool:!state->variants forKey:@"DisableVariants"];
     [ud setBool:!state->learnPhrases forKey:@"DisablePhrases"];
     [ud setBool:!state->mixed forKey:@"DisableMixed"];
 }
@@ -162,7 +167,7 @@ static void textLine(NSString *text, NSRect frame, NSFont *font, NSColor *color,
     NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];
     style.alignment=align;
     style.lineBreakMode=NSLineBreakByTruncatingTail;
-    NSDictionary *attributes=@{NSFontAttributeName:font,NSForegroundColorAttributeName:color,NSParagraphStyleAttributeName:style};
+    NSDictionary *attributes=SQAttributes(font,color,style);
     CGFloat height=ceil([text sizeWithAttributes:attributes].height);
     frame.origin.y+=round((frame.size.height-height)/2);
     frame.size.height=height+1;
@@ -216,10 +221,10 @@ static void bevel(NSRect r,bool raised) {
         NSColor *ink=sel?NSColor.alternateSelectedControlTextColor:NSColor.labelColor;
         NSColor *number=sel?[ink colorWithAlphaComponent:.83]:NSColor.secondaryLabelColor;
         NSFont *wordFont=[NSFont systemFontOfSize:18 weight:NSFontWeightRegular];
-        CGFloat wordWidth=ceil([_caption sizeWithAttributes:@{NSFontAttributeName:wordFont}].width);
+        CGFloat wordWidth=ceil([_caption sizeWithAttributes:SQAttributes(wordFont)].width);
         if(wordWidth>NSWidth(b)-22) {
             wordFont=[NSFont systemFontOfSize:MAX(14,floor(18*(NSWidth(b)-22)/MAX(1,wordWidth)))];
-            wordWidth=ceil([_caption sizeWithAttributes:@{NSFontAttributeName:wordFont}].width);
+            wordWidth=ceil([_caption sizeWithAttributes:SQAttributes(wordFont)].width);
         }
         CGFloat left=MAX(4,round((NSWidth(b)-wordWidth-15)/2));
         textLine([NSString stringWithFormat:@"%ld",(long)(_slot+1)],NSMakeRect(left,1,10,NSHeight(b)-2),
@@ -302,6 +307,9 @@ static void bevel(NSRect r,bool raised) {
     if(s.punctuating()) {
         _header=@"標點　　1 全形　　2 半形　　繼續打字即可確認";
         _pages=@"Esc 取消";
+    } else if(s.associating()) {
+        _header=[NSString stringWithFormat:@"聯想　%@　 ·　1–9 接字　　Esc 收起",SQText(s.associationContext())];
+        _pages=s.pages()>1?[NSString stringWithFormat:@"空白翻頁   %zu / %zu",s.page()+1,s.pages()]:@"";
     }
     // The panel stays the same width across roots, words, short pages and
     // English runs. Only the screen's visible frame may reduce its width.
@@ -313,6 +321,7 @@ static void bevel(NSRect r,bool raised) {
         else if(choice.kind==Kind::Corrected) label=@"近鍵";
         else if(choice.kind==Kind::Extension) label=@"延伸";
         else if(choice.kind==Kind::Personal) label=@"個人詞組";
+        else if(choice.kind==Kind::Variant) label=@"易混字根　正碼";
         if(label) _header=[_header stringByAppendingFormat:@"　 ·　%@  %@",label,SQText(choice.code)];
     }
     for(size_t i=0;i<9;++i) {
@@ -324,7 +333,7 @@ static void bevel(NSRect r,bool raised) {
         b.caption=SQText(c.text);
         b.classic=_classic;
         b.highlightedChoice=idx==s.selected;
-        b.corrected=c.kind==Kind::Corrected || c.kind==Kind::Missing;
+        b.corrected=c.kind==Kind::Corrected || c.kind==Kind::Missing || c.kind==Kind::Variant;
         b.extended=c.kind==Kind::Extension;
         b.exactPhrase=c.kind==Kind::Match && c.chars>1;
         NSString *hint=SQText(c.code);
@@ -332,14 +341,17 @@ static void bevel(NSRect r,bool raised) {
         if(c.kind==Kind::Missing) hint=[@"漏碼建議 · " stringByAppendingString:hint];
         if(c.kind==Kind::Extension) hint=[@"延伸字詞 · " stringByAppendingString:hint];
         if(c.kind==Kind::Personal) hint=[@"個人詞組 · " stringByAppendingString:hint];
+        if(c.kind==Kind::Variant) hint=[@"易混字根 · 正碼 " stringByAppendingString:hint];
+        if(c.kind==Kind::Association) hint=[NSString stringWithFormat:@"聯想 · 接成「%@%@」",SQText(s.associationContext()),b.caption];
         if(c.kind==Kind::Literal) hint=@"保留原文";
         if(c.kind==Kind::Punctuation) hint=i==0?@"全形":(i==1?@"半形":@"其他標點");
         if(c.kind==Kind::Combined) hint=@"整段輸入";
         b.toolTip=[NSString stringWithFormat:@"%@　%@",b.caption,hint];
         [b setAccessibilityLabel:[NSString stringWithFormat:@"%zu %@，%@",i+1,b.caption,hint]];
         [b setNeedsDisplay:YES];
-        _sizes[i]=MIN(260,MAX(56,ceil([b.caption sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:21 weight:NSFontWeightMedium]}].width)+33));
-        if(!_classic) _sizes[i]=MIN(265,MAX(46,ceil([b.caption sizeWithAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:18]}].width)+29));
+        NSFont *font=_classic?[NSFont systemFontOfSize:21 weight:NSFontWeightMedium]:[NSFont systemFontOfSize:18];
+        CGFloat measured=ceil([b.caption sizeWithAttributes:SQAttributes(font)].width);
+        _sizes[i]=_classic?MIN(260,MAX(56,measured+33)):MIN(265,MAX(46,measured+29));
         ++_count;
     }
     _prev.hidden=_next.hidden=s.pages()<2;

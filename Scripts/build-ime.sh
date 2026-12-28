@@ -13,7 +13,7 @@ work="${FLOWQUICK_BUILD:-${TMPDIR%/}/FlowQuick-Build}"
 mkdir -p "$work"
 app="$work/FlowQuick.app"
 python3 Scripts/bundle.py "$app" ime
-cp Build/Quick.tsv Build/dictionary.json Data/english.txt Data/*LICENSE.txt Build/Flow.icns Build/QuickTemplate.tiff Mac/使用說明.html "$app/Contents/Resources/"
+cp Build/Quick.tsv Build/Variants.tsv Build/Associations.tsv Build/dictionary.json Data/english.txt Data/*LICENSE.txt Build/Flow.icns Build/QuickTemplate.tiff Mac/使用說明.html "$app/Contents/Resources/"
 clang++ -std=c++17 -fobjc-arc -O2 -Wall -Wextra -Wno-unused-parameter -mmacosx-version-min=12.0 -arch arm64 -arch x86_64 Engine/Quick.cpp Mac/Common.mm Mac/Personal.mm Mac/InputMethod.mm -framework InputMethodKit -framework Cocoa -framework Carbon -o "$app/Contents/MacOS/FlowQuick"
 plutil -lint "$app/Contents/Info.plist"
 meteor_sign_code "$app" "$identity" local.flowquick.inputmethod.FlowQuick

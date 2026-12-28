@@ -70,6 +70,24 @@ bool better(const Choice &a, const Choice &b) {
     if(a.used!=b.used) return a.used>b.used;
     return a.text<b.text;
 }
+// All dictionary characters are single Unicode scalars. Cangjie also
+// includes supplementary-plane ideographs, so a scalar can occupy 4 bytes.
+size_t following(const string &s,size_t start) {
+    ++start;
+    while(start<s.size() && (s[start]&0xc0)==0x80) ++start;
+    return start;
+}
+string associationTail(const string &s) {
+    if(any_of(s.begin(),s.end(),[](unsigned char c){ return c<128; })) return {};
+    // Ten characters is the maximum dictionary entry length. This bounds
+    // context storage without putting any limit on the number of picks.
+    size_t pos=s.size();
+    for(int i=0;i<9 && pos;i++) {
+        --pos;
+        while(pos && (s[pos]&0xc0)==0x80) --pos;
+    }
+    return s.substr(pos);
+}
 }
 
 string roots(const string &input) {
@@ -102,6 +120,50 @@ Dictionary::Dictionary(const string &lexicon,const string &englishPath) {
     if(table.size()<100000) throw runtime_error("Incomplete dictionary");
     if(!is_sorted(orderedCodes.begin(),orderedCodes.end()))
         sort(orderedCodes.begin(),orderedCodes.end());
+    const string folder=lexicon.substr(0,lexicon.find_last_of('/')+1);
+    ifstream links(folder+"Associations.tsv");
+    if(!links) throw runtime_error("Cannot open Associations.tsv");
+    while(getline(links,line)) {
+        istringstream fields(line);
+        string prefix,next;
+        if(!(fields>>prefix)) throw runtime_error("Empty association prefix");
+        if(prefix=="-") {
+            while(fields>>next) exclusions[next.substr(0,following(next,0))].push_back(next);
+            continue;
+        }
+        if(continuations.count(prefix) || prefix!=associationTail(prefix))
+            throw runtime_error("Invalid association prefix");
+        auto &chars=continuations[prefix];
+        while(fields>>next) {
+            if(next.size()!=following(next,0) || associationTail(next).empty())
+                throw runtime_error("Invalid association character");
+            chars.push_back(next);
+        }
+        if(chars.empty()) throw runtime_error("Empty association row");
+    }
+    wordsByText.reserve(table.size());
+    for(const auto &[code,entries]:table)
+        for(const auto &row:entries) if(countBits(row.cuts)>1 && !excludedPrediction(row.text))
+            wordsByText.push_back({&code,&row});
+    sort(wordsByText.begin(),wordsByText.end(),[](const WordRef &a,const WordRef &b) {
+        if(a.row->text!=b.row->text) return a.row->text<b.row->text;
+        return *a.code<*b.code;
+    });
+    ifstream variants(folder+"Variants.tsv");
+    if(!variants) throw runtime_error("Cannot open Variants.tsv");
+    while(getline(variants,line)) {
+        istringstream fields(line);
+        string alt,key,word,extra;
+        if(!(fields>>alt>>key>>word) || fields>>extra || key.size()!=alt.size() ||
+           !all_of(alt.begin(),alt.end(),lowerKey) || key==alt)
+            throw runtime_error("Invalid variant row");
+        auto known=table.find(key);
+        if(known==table.end()) throw runtime_error("Invalid variant code");
+        const auto &rows=known->second;
+        auto row=find_if(rows.begin(),rows.end(),[&](const Entry &r){return r.text==word;});
+        if(row==rows.end()) throw runtime_error("Invalid variant word");
+        if(!excludedPrediction(word)) variantsByCode[alt].push_back({&known->first,&*row});
+    }
     ifstream words(englishPath);
     while(getline(words,line)) {
         if(line.empty()||line[0]=='#') continue;
@@ -140,15 +202,97 @@ bool Dictionary::validPhrase(const Phrase &p) const {
     return offset==p.text.size();
 }
 
+bool Dictionary::excludedPrediction(const string &text) const {
+    for(size_t i=0;i<text.size();) {
+        const size_t end=following(text,i);
+        auto it=exclusions.find(text.substr(i,end-i));
+        if(it!=exclusions.end()) for(const auto &rule:it->second)
+            if(text.compare(i,rule.size(),rule)==0) return true;
+        i=end;
+    }
+    return false;
+}
+
+vector<Choice> Dictionary::associate(const string &context,const Counts &counts,
+                                     const PhraseBook *personal) const {
+    const string tail=associationTail(context);
+    if(tail.empty() || excludedPrediction(tail)) return {};
+    unordered_map<string,Choice> best;
+    size_t depth=0;
+    for(size_t i=0;i<tail.size();i=following(tail,i)) ++depth;
+    // The longest matching suffix supplies context, e.g. 香港 -> 人.
+    // Shorter matches (港 -> 鐵) still give a useful next page.
+    for(size_t start=0;start<tail.size();start=following(tail,start),--depth) {
+        const string prefix=tail.substr(start);
+        // A sentence-final 嗎 is not the start of 嗎啡. Keep the normal
+        // lookup when 嗎 itself was explicitly entered as the first word.
+        if(start && prefix=="嗎") continue;
+        const double contextBonus=5.5*min(size_t(2),depth-1)+2.*max(0,int(depth)-3);
+        auto consider=[&](const string &word,const string &code,double score,int length,bool builtin) {
+            size_t end=following(word,prefix.size());
+            const string next=word.substr(prefix.size(),end-prefix.size());
+            const bool complete=end==word.size();
+            // Only completed, built-in words are eligible for the existing
+            // frequency counter. Never store a predicted but unseen suffix.
+            string id;
+            if(builtin && complete) {
+                id=code+"|"+word;
+                auto it=counts.find(id);
+                if(it!=counts.end()) score+=min(7.0,1.5+2.4*log1p(double(it->second)));
+            }
+            score+=contextBonus-.85*(length-int(depth)-1);
+            Choice c{next,0,Kind::Association,id,code,score,1};
+            auto it=best.find(next);
+            if(it==best.end() || better(c,it->second)) best[next]=std::move(c);
+        };
+        auto first=lower_bound(wordsByText.begin(),wordsByText.end(),prefix,
+            [](const WordRef &ref,const string &s){return ref.row->text<s;});
+        for(auto it=first;it!=wordsByText.end();++it) {
+            const auto &row=*it->row;
+            if(row.text.compare(0,prefix.size(),prefix)!=0) break;
+            if(row.text.size()==prefix.size()) continue;
+            int chars=countBits(row.cuts);
+            // Revert the code-entry length and one-key adjustments used by
+            // the composition ranker. Here we want the actual word frequency.
+            double weight=row.score/100.-min(2.3*(chars-1),6.7)+.65*(2*chars-int(it->code->size()));
+            consider(row.text,*it->code,weight,chars,true);
+        }
+        if(personal) for(const auto &[id,p]:*personal) {
+            if(p.uses<2 || p.text.size()<=prefix.size() || p.text.compare(0,prefix.size(),prefix)!=0 ||
+               excludedPrediction(p.text) || !validPhrase(p)) continue;
+            consider(p.text,p.code,-5.5+log1p(double(p.uses)),countBits(p.cuts),false);
+        }
+        // Keep known dictionary keys for ranking. A local continuation by
+        // itself must never write a made-up phrase or sentence to disk.
+        auto hints=continuations.find(prefix);
+        if(hints!=continuations.end()) {
+            double score=contextBonus-6.1;
+            for(const auto &next:hints->second) {
+                auto [it,added]=best.try_emplace(next,Choice{next,0,Kind::Association,"","",score,1});
+                if(!added) it->second.score=max(it->second.score,score);
+                score-=.38;
+            }
+        }
+    }
+    // Apply written-language exclusions last, also covering learnt phrases
+    // and shorter fallbacks. Ordinary hand-entered codes remain untouched.
+    vector<Choice> result;
+    result.reserve(best.size());
+    for(auto &pair:best) if(!excludedPrediction(tail+pair.first))
+        result.push_back(std::move(pair.second));
+    sort(result.begin(),result.end(),better);
+    return result;
+}
+
 vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
                                     bool corrections,bool mixed,bool missing,bool extensions,
-                                    const PhraseBook *personal) const {
+                                    const PhraseBook *personal,bool variants) const {
     if(input.empty()) return {};
     const Keys keys(input);
     const auto &s=keys.clean;
     const size_t n=s.size();
     if(n==0 || n>Session::limit) return {{input,input.size(),Kind::Literal,"",input,0,0}};
-    vector<Choice> first, shortKeys, approximate, output, learned;
+    vector<Choice> first, shortKeys, approximate, output, learned, alternate;
     vector<Path> path(n+1);
     path[n].value = 0;
     const string folded=lowercase(s);
@@ -192,6 +336,20 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
                                     key,weight+len*.6+(len==n?6:0),countBits(p.cuts),p.cuts});
                 }
             });
+            if(variants) {
+                auto options=variantsByCode.find(key);
+                if(options!=variantsByCode.end()) for(const auto &ref:options->second) {
+                    const auto &row=*ref.row;
+                    if((row.cuts&req)!=req) continue;
+                    const int chars=countBits(row.cuts);
+                    const string id=*ref.code+"|"+row.text;
+                    const double weight=row.score/100.+bonus(id)-1.4;
+                    if(chars>1) extend(len,row.text,weight,false);
+                    if(!pos && (chars>1 || len==n))
+                        alternate.push_back({row.text,keys.end[len],Kind::Variant,id,*ref.code,
+                                             weight+(len==n?5.:0.),chars,row.cuts});
+                }
+            }
             auto found=table.find(key);
             if(found==table.end()) continue;
             for(const auto &row:found->second) {
@@ -239,6 +397,12 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
     stable_sort(first.begin(),first.end(),better);
     stable_sort(shortKeys.begin(),shortKeys.end(),better);
     stable_sort(learned.begin(),learned.end(),better);
+    // A complete reading takes priority over a higher-frequency prefix.
+    // In particular, hiao should not reserve a slot for 每日 (hia).
+    auto full=[&](const Choice &c) {return c.used==input.size();};
+    stable_sort(alternate.begin(),alternate.end(),[&](const Choice &a,const Choice &b) {
+        return full(a)!=full(b)?full(a):better(a,b);
+    });
     const bool hasExactWord=any_of(first.begin(),first.end(),[&](const auto &c) { return c.used==input.size(); });
     const bool englishWord=mixed && n>=3 && s==input &&
         (english.count(folded) || (!hasExactWord && systemEnglish.count(folded)));
@@ -260,7 +424,8 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
                 for(char ch='a';ch<='z';++ch) {
                     probe[gap]=ch;
                     if(!other) custom(probe,[&](const Phrase &p){
-                        if(p.uses>=2 && keys.alignedAfterInsertion(start,len,gap,p.cuts))
+                        if(p.uses>=2 && keys.alignedAfterInsertion(start,len,gap,p.cuts) &&
+                           !excludedPrediction(p.text))
                             missingWords.push_back({p.text,input.size(),Kind::Missing,"",probe,
                                 -2.8+log1p(double(p.uses)),countBits(p.cuts),p.cuts});
                     });
@@ -268,7 +433,8 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
                     if(found==table.end()) continue;
                     for(const auto &row:found->second) {
                         const int chars=countBits(row.cuts);
-                        if(chars<2 || !keys.alignedAfterInsertion(start,len,gap,row.cuts)) continue;
+                        if(chars<2 || !keys.alignedAfterInsertion(start,len,gap,row.cuts) ||
+                           excludedPrediction(row.text)) continue;
                         string id=probe+"|"+row.text;
                         double score=row.score/100.0+bonus(id)+(gap==len?.22:0.0);
                         string text=row.text, code=probe;
@@ -278,6 +444,7 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
                             code=before ? other->code+code : code+other->code;
                             score+=other->score;
                             id.clear(); // do not memorise an assembled sentence
+                            if(excludedPrediction(text)) continue;
                         }
                         missingWords.push_back({text,input.size(),Kind::Missing,id,code,score,
                                                 chars+(other?other->chars:0)});
@@ -302,7 +469,7 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
                     other.score=-11.8;
                     for(const auto &row:found->second) {
                         int chars=countBits(row.cuts);
-                        if(chars<2 || (row.cuts&req)!=req) continue;
+                        if(chars<2 || (row.cuts&req)!=req || excludedPrediction(row.text)) continue;
                         double score=row.score/100.0+bonus(k+"|"+row.text);
                         if(score>other.score) other={row.text,0,Kind::Match,"",k,score,chars};
                     }
@@ -322,7 +489,7 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
             for(auto it=personal->lower_bound(s);it!=personal->end() &&
                 it->first.compare(0,n,s)==0;++it) {
                 const auto &p=it->second;
-                if(p.uses<2 || p.code.size()<=n || (p.cuts&req)!=req ||
+                if(p.uses<2 || p.code.size()<=n || (p.cuts&req)!=req || excludedPrediction(p.text) ||
                    (n>=3 && missing && p.code.size()==n+1)) continue;
                 extraWords.push_back({p.text,input.size(),Kind::Extension,"",p.code,
                                       -2.8+log1p(double(p.uses)),countBits(p.cuts),p.cuts});
@@ -342,7 +509,7 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
                 string id=code+"|"+row.text;
                 double score=row.score/100.0+bonus(id)-2.0*(chars-1)
                              -.16*(code.size()-n)+(boundary?.75:0);
-                if(score < -14.9) continue;
+                if(score < -14.9 || excludedPrediction(row.text)) continue;
                 auto &dest=chars==1?extraChars:extraWords;
                 dest.push_back({row.text,input.size(),Kind::Extension,id,code,score,chars});
             }
@@ -367,7 +534,8 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
                     if(found==table.end()) continue;
                     for(const auto &row:found->second) {
                         int chars=countBits(row.cuts);
-                        if(chars<2 || (row.cuts&req)!=req || row.score < -1240) continue;
+                        if(chars<2 || (row.cuts&req)!=req || row.score < -1240 ||
+                           excludedPrediction(row.text)) continue;
                         const string id=probe+"|"+row.text;
                         approximate.push_back({row.text,keys.end[len],Kind::Corrected,id,probe,
                             row.score/100.0+bonus(id)+(i%2?2.5:0)+(i==len-1?2.0:0),chars});
@@ -395,6 +563,9 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
     const bool shortCode=n<=2 && !keys.cut[1];
     for(const auto &c:learned) if(c.used==input.size()) add(c);
     if(fullEnglish) add(literal);
+    const bool fullVariant=!alternate.empty() && full(alternate.front());
+    if(fullVariant && !hasExactWord && !fullEnglish && !capital && !shortCode)
+        add(alternate.front());
     if(bilingual && !englishWord) add(combined);
     if(!capital) offer(learned,2,3);
     if(shortCode) {
@@ -405,10 +576,12 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
             add(shortKeys.front());
         }
         for(size_t i=0;i<min<size_t>(2,first.size());++i) add(first[i]);
+        const size_t ordinarySlots=fullVariant?6u:(n==2 && !extraWords.empty()?7u:9u);
         for(const auto &c:shortKeys) {
-            if(output.size()>=(n==2 && !extraWords.empty()?7u:9u)) break;
+            if(output.size()>=ordinarySlots) break;
             if(c.used==input.size()) add(c);
         }
+        offer(alternate,1,7);
         if(n==1) offer(extraChars,5,6);
         offer(extraWords,2,n==1?8:9);
         if(n==1) offer(extraChars,8,8);
@@ -421,6 +594,15 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
             if(i>0 && first[i].score < first[0].score-8.0) break;
             add(first[i]);
         }
+        if(fullVariant) {
+            // Leave room for normal candidates and literal input, even if
+            // multiple ambiguous characters produce the very same code.
+            size_t promoted=0;
+            for(const auto &c:alternate) {
+                if(!full(c) || output.size()>=5 || promoted==2) break;
+                add(c); ++promoted;
+            }
+        } else if(!hasExactWord) offer(alternate,1,5);
         // When a prefix and a full result differ, the prefix consumes only
         // its own keystrokes. The caller will keep composing the suffix.
         const bool preferRepair=best.hasStandaloneRoot && !missingWords.empty() && best.steps>=3;
@@ -451,6 +633,7 @@ vector<Choice> Dictionary::suggest(const string &input,const Counts &counts,
     } else add(literal);
     for(const auto &c:first) add(c);
     for(const auto &c:learned) add(c);
+    for(const auto &c:alternate) add(c);
     for(const auto &c:approximate) add(c);
     offer(missingWords,12,output.size()+12);
     offer(extraChars,9,output.size()+9);
@@ -500,6 +683,14 @@ void Session::acceptMark(const string &text) {
 void Session::refresh() {
     static const Counts empty;
     selected=0;
+    if(raw.empty()) {
+        if(associations && !latin && !context.empty())
+            choices=dict.associate(context,learning?counts:empty,learnPhrases?&phrases:nullptr);
+        else choices.clear();
+        if(choices.empty()) context.clear();
+        return;
+    }
+    context.clear();
     if(auto it=symbols.find(raw);it!=symbols.end()) {
         choices.clear();
         for(const auto &text:it->second) choices.push_back({text,1,Kind::Punctuation,"",raw});
@@ -515,13 +706,18 @@ void Session::refresh() {
         return;
     }
     choices=dict.suggest(raw,learning?counts:empty,correction,mixed,missing,extensions,
-                         learnPhrases?&phrases:nullptr);
+                         learnPhrases?&phrases:nullptr,variants);
+}
+void Session::dismissAssociations() {
+    context.clear();
+    if(associating()) { choices.clear(); selected=0; }
 }
 void Session::breakSequence() {
     previous={}; run={}; withinComposition=false;
 }
 void Session::reset() {
-    raw.clear(); choices.clear(); selected=0; recent.clear(); breakSequence();
+    raw.clear(); context.clear(); choices.clear(); selected=0;
+    recent.clear(); lastAssociation={}; breakSequence();
 }
 void Session::clearTrials() {
     trials.clear(); recent.clear(); breakSequence();
@@ -552,7 +748,7 @@ bool Session::undoSelection() {
     return changed;
 }
 bool Session::learnSelection(const Choice &c,bool remaining) {
-    if(!learnPhrases || (c.kind!=Kind::Match && c.kind!=Kind::Personal) ||
+    if(!learnPhrases || (c.kind!=Kind::Match && c.kind!=Kind::Personal && c.kind!=Kind::Variant) ||
        !c.cuts || c.chars>6) {
         breakSequence(); return false;
     }
@@ -609,7 +805,7 @@ bool Session::learnSelection(const Choice &c,bool remaining) {
 }
 Result Session::choose(size_t index) {
     if(index>=choices.size()) return {};
-    recent.clear();
+    recent.clear(); lastAssociation={};
     const auto choice=choices[index];
     Result result;
     result.insert=choice.text;
@@ -619,17 +815,21 @@ Result Session::choose(size_t index) {
     if(learning && choice.kind!=Kind::Personal && !choice.learnKey.empty()) {
         result.learn=choice.learnKey;
         unsigned &old=counts[result.learn];
+        if(choice.kind==Kind::Association && old<10000)
+            lastAssociation={result.learn,old+1};
         old=min(10000u,old+1);
     }
     result.phrasesChanged=learnSelection(choice,choice.used<raw.size());
     raw.erase(0,choice.used);
-    if(raw.empty()) { choices.clear(); selected=0; } else refresh();
+    if(raw.empty() && associations && !latin && choice.kind!=Kind::Literal)
+        context=associationTail((choice.kind==Kind::Association?context:string{})+choice.text);
+    refresh();
     return result;
 }
 Result Session::finish() {
     Result result;
     breakSequence();
-    if(raw.empty()) { result.handled=false; return result; }
+    if(raw.empty()) { reset(); result.handled=false; return result; }
     if(punctuating()) return choose(selected);
     if(selected<choices.size()) {
         const auto &c=choices[selected];
@@ -640,8 +840,34 @@ Result Session::finish() {
 }
 Result Session::key(const string &key) {
     Result out;
-    if(key=="delete" && raw.empty()) out.phrasesChanged=undoSelection();
-    recent.clear();
+    if(key=="delete" && raw.empty()) {
+        out.phrasesChanged=undoSelection();
+        if(!lastAssociation.first.empty()) {
+            auto it=counts.find(lastAssociation.first);
+            if(it!=counts.end() && it->second==lastAssociation.second) {
+                out.learn=it->first;
+                if(!--it->second) counts.erase(it);
+            }
+        }
+    }
+    recent.clear(); lastAssociation={};
+    if(associating()) {
+        // The context is already in the document. Nothing here is marked.
+        // Return, Delete and cursor keys must still reach the application.
+        if(key=="esc") { reset(); return out; }
+        if(key.size()==1 && key[0]>='1' && key[0]<='9') {
+            size_t index=page()*pageSize+key[0]-'1';
+            if(index<choices.size()) return choose(index);
+        }
+        if(pages()>1 && (key==" " || key=="next" || key=="previous")) {
+            breakSequence();
+            selected=((page()+(key=="previous"?pages()-1:1))%pages())*pageSize;
+            return out;
+        }
+        // Continue processing this very same key. A letter starts a new
+        // composition; punctuation still opens its full/half-width menu.
+        dismissAssociations();
+    }
     if(punctuating()) {
         if(key=="esc" || key=="delete") { reset(); out.cancelled=true; return out; }
         if(key=="0" || key=="raw") { out.insert=raw; reset(); return out; }

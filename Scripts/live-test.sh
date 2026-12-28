@@ -1,10 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ ( "${1:-}" != --interactive && "${1:-}" != --phrases && "${1:-}" != --punctuation && "${1:-}" != --quotes ) || "$#" != 1 ]]; then
-    echo '用法　Scripts/live-test.sh --interactive、--phrases、--punctuation 或 --quotes' >&2
-    exit 2
-fi
+case "${1:-}" in
+    --interactive|--phrases|--punctuation|--quotes|--associations) [[ "$#" == 1 ]] || exit 2 ;;
+    *) echo '用法　Scripts/live-test.sh --interactive、--phrases、--punctuation、--quotes 或 --associations' >&2
+       exit 2 ;;
+esac
 export LC_ALL=en_US.UTF-8
 work="${FLOWQUICK_BUILD:-${TMPDIR%/}/FlowQuick-Build}"
 clang++ -std=c++17 -fobjc-arc -mmacosx-version-min=12 -O2 Mac/Install.mm Tests/control.mm -framework Cocoa -framework Carbon -framework Security -o Build/control

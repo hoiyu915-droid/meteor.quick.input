@@ -15,7 +15,7 @@ info = {
     'CFBundleIdentifier':bundle, 'CFBundleName':title, 'CFBundleDisplayName':title,
     'CFBundleExecutable':exe, 'CFBundlePackageType':'APPL', 'CFBundleInfoDictionaryVersion':'6.0',
     'NSPrincipalClass':'NSApplication', 'CFBundleDevelopmentRegion':'zh-Hant',
-    'CFBundleVersion':'121', 'CFBundleShortVersionString':'1.2.1', 'LSMinimumSystemVersion':'12.0',
+    'CFBundleVersion':'131', 'CFBundleShortVersionString':'1.3.1', 'LSMinimumSystemVersion':'12.0',
     'NSHighResolutionCapable':True, 'CFBundleIconFile':'Flow.icns', 'LSHasLocalizedDisplayName':True,
     'LSApplicationCategoryType':'public.app-category.utilities',
 }

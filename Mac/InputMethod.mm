@@ -21,6 +21,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     SQBar *_bar;
     NSVisualEffectView *_material;
     BOOL _changing;
+    NSRange _associationCaret;
 }
 - (id)initWithServer:(IMKServer *)server delegate:(id)delegate client:(id)client {
     if((self=[super initWithServer:server delegate:delegate client:client])) {
@@ -34,6 +35,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
 - (void)activateServer:(id)client {
     [_model syncSettings];
     _model->state->reset();
+    [self hidePalettes];
     _model->state->latin=false;
     [(id<IMKTextInput>)client overrideKeyboardWithKeyboardNamed:@"com.apple.keylayout.US"];
 }
@@ -42,7 +44,20 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     [self hidePalettes];
     _model->state->latin=false;
 }
-- (void)hidePalettes { [_panel orderOut:nil]; }
+- (void)hidePalettes {
+    [_panel orderOut:nil];
+    if(_model && !_changing) _model->state->dismissAssociations();
+}
+// Check only the selection coordinates, never the client's document text.
+// Some clients don't expose a range. Focus/commit callbacks still reset them.
+- (void)checkAssociationCaret:(id<IMKTextInput>)client {
+    if(!_model->state->associating() || _associationCaret.location==NSNotFound) return;
+    NSRange now=[client selectedRange];
+    if(now.location!=NSNotFound && !NSEqualRanges(now,_associationCaret)) {
+        _model->state->reset();
+        [self hidePalettes];
+    }
+}
 - (void)inputControllerWillClose {
     [_panel orderOut:nil]; _panel=nil; _bar=nil; _material=nil;
     _model->state->reset();
@@ -100,6 +115,9 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
             NSString *mark=SQText(_model->state->marked());
             [client setMarkedText:mark selectionRange:NSMakeRange(mark.length,0) replacementRange:currentSelection];
             [self showForClient:client];
+        } else if(_model->state->associating()) {
+            _associationCaret=[client selectedRange];
+            [self showForClient:client];
         } else {
             if(result.cancelled) {
                 [client setMarkedText:@"" selectionRange:NSMakeRange(0,0) replacementRange:currentSelection];
@@ -109,7 +127,8 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     } @finally { _changing=NO; }
 }
 - (void)picked:(NSInteger)slot {
-    if(!_model->state->raw.empty()) {
+    [self checkAssociationCaret:self.client];
+    if(!_model->state->raw.empty() || _model->state->associating()) {
         Result r=slot<0 ? [_model input:slot==-1?"previous":"next"] :
             [_model pick:_model->state->page()*9+slot];
         [self apply:r to:self.client];
@@ -117,14 +136,20 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
 }
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     if(_changing || !event || event.type!=NSEventTypeKeyDown || !sender) return NO;
+    [self checkAssociationCaret:sender];
     const std::string key=SQKey(event);
     if(key.empty()) {
         if(_model->state->punctuating()) [self commitComposition:sender];
+        if(_model->state->associating()) { _model->state->reset(); [self hidePalettes]; }
         _model->state->breakSequence();
         return NO;
     }
+    const bool wasAssociating=_model->state->associating();
     const Result r=[_model input:key];
-    if(!r.handled) return NO;
+    if(!r.handled) {
+        if(wasAssociating) [self hidePalettes];
+        return NO;
+    }
     [self apply:r to:sender];
     return YES;
 }
@@ -137,11 +162,11 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     if(!_model->state->raw.empty()) {
         auto r=_model->state->finish();
         [self apply:r to:sender?:self.client];
-    }
+    } else _model->state->reset();
     [self hidePalettes];
 }
 - (void)cancelComposition {
-    if(_changing || !_model || _model->state->raw.empty()) return;
+    if(_changing || !_model || (_model->state->raw.empty() && !_model->state->associating())) return;
     auto result=[_model input:"esc"];
     [self apply:result to:self.client];
 }
@@ -154,8 +179,10 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     option(@"英文直打　`",@selector(changeLatin:),_model->state->latin);
     option(@"中英混打",@selector(changeMixed:),_model->state->mixed);
     option(@"近鍵建議",@selector(changeCorrection:),_model->state->correction);
+    option(@"易混字根",@selector(changeVariants:),_model->state->variants);
     option(@"漏碼辨認",@selector(changeMissing:),_model->state->missing);
     option(@"延伸字詞",@selector(changeExtensions:),_model->state->extensions);
+    option(@"聯想字",@selector(changeAssociations:),_model->state->associations);
     [m addItem:NSMenuItem.separatorItem];
     option(@"常用字詞置前",@selector(changeLearning:),_model->state->learning);
     option(@"學習個人詞組",@selector(changePhrases:),_model->state->learnPhrases);
@@ -169,13 +196,16 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
 }
 - (void)updateOptions {
     [_model saveSettings]; _model->state->refresh();
-    if(!_model->state->raw.empty()) [self showForClient:self.client];
+    if(!_model->state->raw.empty() || _model->state->associating()) [self showForClient:self.client];
+    else [self hidePalettes];
 }
 - (void)changeLatin:(id)sender { auto r=[_model input:"`"]; [self apply:r to:self.client]; }
 - (void)changeMixed:(id)sender { _model->state->mixed=!_model->state->mixed; [self updateOptions]; }
 - (void)changeCorrection:(id)sender { _model->state->correction=!_model->state->correction; [self updateOptions]; }
 - (void)changeMissing:(id)sender { _model->state->missing=!_model->state->missing; [self updateOptions]; }
 - (void)changeExtensions:(id)sender { _model->state->extensions=!_model->state->extensions; [self updateOptions]; }
+- (void)changeVariants:(id)sender { _model->state->variants=!_model->state->variants; [self updateOptions]; }
+- (void)changeAssociations:(id)sender { _model->state->associations=!_model->state->associations; [self updateOptions]; }
 - (void)changePhrases:(id)sender {
     _model->state->clearTrials();
     _model->state->learnPhrases=!_model->state->learnPhrases;
@@ -204,8 +234,12 @@ int main(int argc,const char **argv) {
         if(argc==2 && !strcmp(argv[1],"--check")) {
             try {
                 auto &d=SQDictionary();
+                auto next=d.associate("香港",{});
+                auto example=d.associate("我們一起去",{});
                 bool ok=NSClassFromString([bundle objectForInfoDictionaryKey:@"InputMethodServerControllerClass"])==SQInputController.class &&
-                    d.suggest("onmk",{}).front().text=="今天" && d.suggest("hiao",{}).front().text=="我是";
+                    d.suggest("onmk",{}).front().text=="今天" && d.suggest("hiao",{}).front().text=="我是" &&
+                    d.suggest("opii",{}).front().text=="怎麼" && !next.empty() && next.front().text=="人" &&
+                    !example.empty() && example.front().text=="吃";
                 printf("%s %s, %zu keys\n",ok?"PASS":"FAIL",bundle.bundleIdentifier.UTF8String,d.size());
                 return ok?0:3;
             } catch(const std::exception &e) { fprintf(stderr,"%s\n",e.what()); return 4; }
