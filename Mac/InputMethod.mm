@@ -5,6 +5,90 @@
 using namespace quick;
 static const NSRange currentSelection={NSNotFound,NSNotFound};
 
+// The input menu is owned by macOS. A single app-owned item reflects the
+// active controller's actual mode, including apps that cache the source icon.
+// Never inspect a client's document or install a keyboard event monitor.
+@interface SQModeIndicator : NSObject
+@property(nonatomic,weak) SQModel *owner;
+@property(nonatomic,strong) NSStatusItem *item;
+- (void)start;
+- (void)activate:(SQModel *)model;
+- (void)deactivate:(SQModel *)model;
+- (void)refresh;
+- (BOOL)enabled;
+- (void)setEnabled:(BOOL)enabled;
+@end
+static SQModeIndicator *modeIndicator;
+
+@implementation SQModeIndicator
+- (BOOL)enabled { return ![NSUserDefaults.standardUserDefaults boolForKey:@"HideModeIndicator"]; }
+- (void)setEnabled:(BOOL)enabled {
+    [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:@"HideModeIndicator"];
+    [self refresh];
+}
+- (BOOL)selected {
+    TISInputSourceRef src=TISCopyCurrentKeyboardInputSource();
+    if(!src) return NO;
+    NSString *bundle=(__bridge NSString *)TISGetInputSourceProperty(src,kTISPropertyBundleID);
+    BOOL ours=[bundle isEqual:SQ_BUNDLE];
+    CFRelease(src);
+    return ours;
+}
+- (void)display:(NSString *)glyph {
+    NSUserDefaults *prefs=NSUserDefaults.standardUserDefaults;
+    // AppKit can remove its saved position when hiding an item. Retain just
+    // our own position so switching to ABC doesn't undo the user's Cmd-drag.
+    NSString *positionKey=@"NSStatusItem Preferred Position FlowQuickLanguage";
+    if(!glyph) {
+        if(_item.visible) {
+            NSNumber *x=[prefs objectForKey:positionKey];
+            if([x isKindOfClass:NSNumber.class]) [prefs setObject:x forKey:@"ModeIndicatorPosition"];
+            _item.visible=NO;
+        }
+        return;
+    }
+    if(!_item.visible) {
+        NSNumber *x=[prefs objectForKey:@"ModeIndicatorPosition"];
+        if([x isKindOfClass:NSNumber.class]) [prefs registerDefaults:@{positionKey:x}];
+    }
+    if(!_item) {
+        _item=[NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
+        _item.autosaveName=@"FlowQuickLanguage";
+        _item.button.font=[NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    }
+    NSStatusBarButton *button=_item.button;
+    NSString *name=[glyph isEqual:@"英"]?@"速成連打 · 英文直打":@"速成連打 · 中文模式";
+    button.title=glyph;
+    button.toolTip=name;
+    [button setAccessibilityLabel:name];
+    if(!_item.visible) _item.visible=YES;
+}
+- (void)refresh {
+    SQModel *model=self.owner;
+    NSString *glyph=model && model->state->latin?@"英":@"中";
+    [self display:self.enabled && self.selected?glyph:nil];
+}
+- (void)activate:(SQModel *)model {
+    self.owner=model;
+    [self refresh];
+}
+- (void)deactivate:(SQModel *)model {
+    // A late callback from the previous document must not change a new one.
+    if(self.owner!=model) return;
+    self.owner=nil;
+    [self refresh];
+}
+- (void)sourceChanged:(NSNotification *)note {
+    [self refresh];
+}
+- (void)start {
+    [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(sourceChanged:)
+        name:(__bridge NSString *)kTISNotifySelectedKeyboardInputSourceChanged object:nil
+        suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
+    [self refresh];
+}
+@end
+
 @interface SQFloating : NSPanel
 @end
 @implementation SQFloating
@@ -45,12 +129,14 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     _model->state->reset();
     [self hidePalettes];
     _model->state->latin=false;
+    [modeIndicator activate:_model];
     [(id<IMKTextInput>)client overrideKeyboardWithKeyboardNamed:@"com.apple.keylayout.US"];
 }
 - (void)deactivateServer:(id)client {
     [self commitComposition:client];
     [self hidePalettes];
     _model->state->latin=false;
+    [modeIndicator deactivate:_model];
 }
 - (void)hidePalettes {
     [_panel orderOut:nil];
@@ -68,6 +154,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     }
 }
 - (void)inputControllerWillClose {
+    [modeIndicator deactivate:_model];
     [_model cancelShiftTap];
     [_modeHint orderOut:nil]; _modeHint=nil; _modeLabel=nil;
     [_panel orderOut:nil]; _panel=nil; _bar=nil; _material=nil;
@@ -187,6 +274,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     if(event.type==NSEventTypeFlagsChanged) {
         if(tapped) {
             [self apply:[_model input:"shiftTap"] to:sender];
+            [modeIndicator activate:_model];
             [self showModeForClient:sender];
         }
         return NO;
@@ -207,12 +295,14 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
         return NO;
     }
     const bool wasAssociating=_model->state->associating();
+    const bool wasEnglish=_model->state->latin;
     const Result r=[_model input:key];
     if(!r.handled) {
         if(wasAssociating) [self hidePalettes];
         return NO;
     }
     [self apply:r to:sender];
+    if(wasEnglish!=_model->state->latin) [modeIndicator activate:_model];
     return YES;
 }
 - (id)composedString:(id)sender { return SQText(_model->state->marked()); }
@@ -242,6 +332,7 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     };
     option(@"英文直打　`",@selector(changeLatin:),_model->state->latin);
     option(@"左 Shift 切換中英文",@selector(changeLeftShift:),_model.leftShiftEnabled);
+    option(@"在選單列顯示中／英",@selector(changeIndicator:),modeIndicator.enabled);
     option(@"中英混打",@selector(changeMixed:),_model->state->mixed);
     option(@"近鍵建議",@selector(changeCorrection:),_model->state->correction);
     option(@"易混字根",@selector(changeVariants:),_model->state->variants);
@@ -265,7 +356,13 @@ static const NSRange currentSelection={NSNotFound,NSNotFound};
     if(!_model->state->raw.empty() || _model->state->associating()) [self showForClient:self.client];
     else [self hidePalettes];
 }
-- (void)changeLatin:(id)sender { [_model cancelShiftTap]; auto r=[_model input:"`"]; [self apply:r to:self.client]; }
+- (void)changeLatin:(id)sender {
+    [_model cancelShiftTap];
+    auto r=[_model input:"`"];
+    [self apply:r to:self.client];
+    [modeIndicator activate:_model];
+}
+- (void)changeIndicator:(id)sender { modeIndicator.enabled=!modeIndicator.enabled; }
 - (void)changeLeftShift:(id)sender { _model.leftShiftEnabled=!_model.leftShiftEnabled; [self updateOptions]; }
 - (void)changeMixed:(id)sender { _model->state->mixed=!_model->state->mixed; [self updateOptions]; }
 - (void)changeCorrection:(id)sender { _model->state->correction=!_model->state->correction; [self updateOptions]; }
@@ -314,6 +411,8 @@ int main(int argc,const char **argv) {
         __attribute__((objc_precise_lifetime)) IMKServer *server=[[IMKServer alloc] initWithName:name bundleIdentifier:bundle.bundleIdentifier];
         if(!server) return 5;
         try { (void)SQDictionary(); } catch(...) { return 6; }
+        modeIndicator=[SQModeIndicator new];
+        [modeIndicator start];
         [NSApp run];
     }
     return 0;
