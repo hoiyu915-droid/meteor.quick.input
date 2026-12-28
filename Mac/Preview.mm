@@ -65,13 +65,15 @@ NSView *SQVocabularyPreview(SQModel *,BOOL);
             key=std::string(1,char((capital?'A':'a')+i)); break;
         }
     }
+    BOOL wasAssociating=self.model->state->associating();
     if(!key.empty()) {
         Result result=[self.model input:key];
         if(result.handled) { [self accept:result]; return; }
+        if(wasAssociating && self.onChange) self.onChange();
         if(key.size()==1) {
             [self insertText:SQText(key) replacementRange:NSMakeRange(NSNotFound,0)]; return;
         }
-    }
+    } else if(wasAssociating) { [self performInput:"esc"]; }
     if(key=="delete") { [self deleteBackward:nil]; return; }
     if(key=="return") { [self insertNewline:nil]; return; }
     if(key=="left") { [self moveLeft:nil]; return; }
@@ -79,10 +81,12 @@ NSView *SQVocabularyPreview(SQModel *,BOOL);
     [super keyDown:event];
 }
 - (void)mouseDown:(NSEvent *)event {
+    if(self.model->state->associating()) [self performInput:"esc"];
     if(!self.model->state->raw.empty()) [self performInput:self.model->state->punctuating()?"return":"raw"];
     [super mouseDown:event];
 }
 - (void)paste:(id)sender {
+    if(self.model->state->associating()) [self performInput:"esc"];
     if(!self.model->state->raw.empty()) [self performInput:self.model->state->punctuating()?"return":"raw"];
     [super pasteAsPlainText:sender];
 }
@@ -119,8 +123,11 @@ static NSTextField *label(NSView *root,NSString *str,CGFloat x,CGFloat y,CGFloat
     NSBezierPath *box=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds,.5,.5) xRadius:9 yRadius:9];
     [SQColor(sel?0xe6f0fb:0xffffff) setFill]; [box fill];
     [SQColor(sel?0x3976b3:0xd3dfeb) setStroke]; [box stroke];
-    [_phrase drawAtPoint:NSMakePoint(12,7) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:15 weight:NSFontWeightMedium],NSForegroundColorAttributeName:SQColor(0x172d46)}];
-    [_keys drawAtPoint:NSMakePoint(12,30) withAttributes:@{NSFontAttributeName:[NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular],NSForegroundColorAttributeName:SQColor(sel?0x174c8e:0x506176)}];
+    NSFont *phraseFont=[NSFont systemFontOfSize:13.5 weight:NSFontWeightMedium];
+    NSFont *keyFont=[NSFont monospacedSystemFontOfSize:12.5 weight:NSFontWeightRegular]
+        ?:[NSFont userFixedPitchFontOfSize:12.5];
+    [_phrase drawAtPoint:NSMakePoint(9,7) withAttributes:SQAttributes(phraseFont,SQColor(0x172d46))];
+    [_keys drawAtPoint:NSMakePoint(9,30) withAttributes:SQAttributes(keyFont,SQColor(sel?0x174c8e:0x506176))];
 }
 @end
 
@@ -198,11 +205,11 @@ static NSTextField *label(NSView *root,NSString *str,CGFloat x,CGFloat y,CGFloat
     _trial.onChange=^{ [weakSelf refresh]; };
     _bar.onAction=^(NSInteger slot){ [weakSelf.trial slot:slot]; };
     _hint=label(root,@"",31,323,756,23,13,NSFontWeightRegular,0x47617a);
-    NSArray *keys=@[@"onmk",@"hiao",@"yrdeqnjd",@"qnkd",@"ab",@"onmkMac"];
-    NSArray *phrases=@[@"今天",@"我是",@"這樣打字",@"打架／打字",@"明／日月",@"今天Mac"];
+    NSArray *keys=@[@"onmk",@"ha",@"opii",@"hiao",@"yrdeqnjd",@"qnkd",@"ab",@"onmkMac"];
+    NSArray *phrases=@[@"今天",@"香 → 港",@"怎麼",@"我是",@"這樣打字",@"打架／打字",@"明／日月",@"今天Mac"];
     NSMutableArray *buttons=[NSMutableArray array];
-    for(int i=0;i<6;i++) {
-        SQExampleButton *b=[[SQExampleButton alloc] initWithFrame:NSMakeRect(30+127*i,351,119,55)];
+    for(NSUInteger i=0;i<keys.count;i++) {
+        SQExampleButton *b=[[SQExampleButton alloc] initWithFrame:NSMakeRect(30+95*i,351,89,55)];
         b.keys=keys[i]; b.phrase=phrases[i]; b.title=@""; b.bordered=NO; b.focusRingType=NSFocusRingTypeNone;
         [b setAccessibilityLabel:[NSString stringWithFormat:@"試打 %@ %@",b.phrase,b.keys]];
         b.target=self; b.action=@selector(example:); [root addSubview:b]; [buttons addObject:b];
@@ -233,6 +240,9 @@ static NSTextField *label(NSView *root,NSString *str,CGFloat x,CGFloat y,CGFloat
     if(s.raw=="qnkd") _hint.stringValue=@"小圓點代表近鍵建議。「打字」的標準碼是 qnjd，J 和 K 相鄰。";
     if(s.raw=="hiao") _hint.stringValue=@"竹戈是「我」的首尾碼，日人是「是」的首尾碼。按 1 選「我是」。";
     if(s.raw=="onmkMac") _hint.stringValue=@"混打會保留英文大小寫。按 0 可完整輸入原文 onmkMac。";
+    if(s.raw=="ha") _hint.stringValue=@"先選「香」，再從聯想字選「港」和「人」。不用輸入後兩個字的速成碼。";
+    if(s.raw=="opii") _hint.stringValue=@"「怎」的正碼是 hp。用 opii 也可以選「怎麼」，再從聯想字選「樣」或「辦」。";
+    if(s.associating()) _hint.stringValue=@"按 1–9 或點選接下一個字。直接打碼可略過聯想，按 Esc 收起後可輸入數字。";
     for(SQExampleButton *b in _examples) { b.current=[b.keys isEqual:SQText(s.raw)]; [b setNeedsDisplay:YES]; }
 }
 - (void)example:(SQExampleButton *)sender { [_trial showExample:sender.keys]; }
@@ -294,7 +304,11 @@ static void capture(NSView *v,NSString *path) {
     [v layoutSubtreeIfNeeded]; [v displayIfNeeded];
     NSBitmapImageRep *image=[v bitmapImageRepForCachingDisplayInRect:v.bounds];
     [v cacheDisplayInRect:v.bounds toBitmapImageRep:image];
-    [[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
+    NSData *png=[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if(!png.length || ![png writeToFile:path atomically:YES]) {
+        fprintf(stderr,"Could not render %s\n",path.fileSystemRepresentation);
+        exit(31);
+    }
 }
 
 int main(int argc,const char **argv) {
@@ -374,7 +388,43 @@ int main(int argc,const char **argv) {
             [app.model removeKeys:@[@"qo|挑"] phrases:NO];
             if(app.model->state->counts.count("qo|挑") || !app.model->state->counts.count("jd|字") ||
                app.model->state->phrases.count("yrdeqnjd|這樣打字")!=1) return 14;
-            printf("PASS AppKit layout, punctuation, prefix/suffix, paging, repeat learning and independent removal\n"); return 0;
+            [app clear:nil];
+            [app.trial showExample:@"opii"];
+            if(app.model->state->choices.front().kind!=Kind::Variant) return 21;
+            capture(app.bar,[folder stringByAppendingPathComponent:@"variant.png"]);
+            [app.trial performInput:"1"]; [app.trial performInput:"1"];
+            if(![app.trial.string isEqual:@"怎麼樣"] || app.trial.hasMarkedText) return 22;
+            [app clear:nil];
+            [app.trial showExample:@"ha"]; [app.trial slot:2];
+            if(![app.trial.string isEqual:@"香"] || app.trial.hasMarkedText || !app.model->state->associating()) return 23;
+            [app.trial slot:-2]; if(app.model->state->page()!=1) return 24;
+            [app.trial slot:-1]; [app.trial slot:0];
+            if(![app.trial.string isEqual:@"香港"] || app.model->state->choices.front().text!="人") return 25;
+            for(NSString *theme in @[@"light",@"dark",@"classic"]) {
+                app.model.classic=[theme isEqual:@"classic"];
+                app.window.appearance=[NSAppearance appearanceNamed:[theme isEqual:@"dark"]?NSAppearanceNameDarkAqua:NSAppearanceNameAqua];
+                [app refresh];
+                if(app.bar.desiredWidth!=(app.model.classic?698:620) ||
+                   ![app.bar.accessibilityLabel containsString:@"聯想"]) return 26;
+                app.bar.frame=NSMakeRect(30,254,app.bar.desiredWidth,app.bar.desiredHeight);
+                capture(app.bar,[folder stringByAppendingPathComponent:[NSString stringWithFormat:@"association-%@.png",theme]]);
+            }
+            app.model.classic=NO; app.bar.frame=NSMakeRect(30,254,754,60); [app refresh];
+            capture(content,[folder stringByAppendingPathComponent:@"association-preview.png"]);
+            [app.trial performInput:"1"]; [app.trial performInput:"esc"];
+            if(![app.trial.string isEqual:@"香港人"] || app.trial.hasMarkedText ||
+               !app.model->state->choices.empty()) return 27;
+            [app clear:nil];
+            [app.trial showExample:@"onhq"];
+            if(app.model->state->choices.front().text!="創舉") return 28;
+            [app.trial slot:3];
+            if(![app.trial.string isEqual:@"今年"] || app.trial.hasMarkedText) return 29;
+            [app clear:nil];
+            for(char key:std::string("opii11,bfojii1,onmk11111.1"))
+                [app.trial performInput:std::string(1,key)];
+            if(![app.trial.string isEqual:@"怎麼樣，為什麼，今天天氣很好。"] ||
+               app.trial.hasMarkedText || !app.model->state->choices.empty()) return 30;
+            printf("PASS AppKit layout, punctuation, prefix/suffix, paging, repeat learning, removal, root aliases and continuous associations\n"); return 0;
         }
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSApp.delegate=app; [NSApp run];

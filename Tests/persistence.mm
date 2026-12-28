@@ -11,6 +11,23 @@ static void choose(SQModel *m,const std::string &word) {
     auto it=std::find_if(choices.begin(),choices.end(),[&](auto &c){return c.text==word;});
     if(it!=choices.end()) [m pick:it-choices.begin()];
 }
+// Run the interactive probe sequence through the AppKit model in isolation.
+// No foreground window, events, system input switch or user preferences.
+static bool testAssociationSequence() {
+    SQModel *model=[[SQModel alloc] initWithPersistence:NO];
+    std::string output;
+    auto key=[&](const std::string &k) {
+        auto result=[model input:k];
+        output+=result.insert;
+        return result.handled;
+    };
+    type(model,"ha");
+    if(!key("3") || output!="香" || !model->state->marked().empty()) return false;
+    if(!key(" ") || model->state->page()!=1 || !key("previous") || model->state->page()!=0) return false;
+    for(char k:std::string("11,opii11,onmk11111.1")) if(!key(std::string(1,k))) return false;
+    return output=="香港人，怎麼樣，今天天氣很好。" && model->state->marked().empty() &&
+        model->state->choices.empty() && model->state->phrases.empty();
+}
 // Exercise the same US layout that the IMK controller uses. These are local
 // objects for SQKey; no events are posted and the active layout never changes.
 static bool testPunctuationKeys() {
@@ -61,6 +78,10 @@ int main(int argc,const char **argv) {
         const std::string stage=argv[1];
         if(stage=="once") {
             CHECK(testPunctuationKeys());
+            CHECK(SQAttributes(nil,NSColor.labelColor)[NSForegroundColorAttributeName]);
+            CHECK(testAssociationSequence());
+            printf("PASS isolated model sequence, page turning, punctuation and continuous associations\n");
+            CHECK(s.associations && s.variants);
             printf("PASS macOS US key layout, apostrophe separator, paired single and double quotes\n");
             CHECK(s.phrases.empty() && s.counts.empty() && s.trials.empty());
             type(model,"qojd"); choose(model,"挑"); choose(model,"字");
@@ -86,15 +107,23 @@ int main(int argc,const char **argv) {
             [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.45]];
             CHECK([prefs dictionaryForKey:@"PersonalPhrases"].count==2);
             CHECK([prefs dictionaryForKey:@"ChoiceCounts"].count==4);
-            s.extensions=false; s.missing=true; [model saveSettings];
+            s.extensions=false; s.missing=true; s.associations=false; s.variants=true; [model saveSettings];
         } else if(stage=="reload") {
             CHECK(!s.extensions && s.missing && s.learnPhrases);
+            CHECK(!s.associations && s.variants);
+            type(model,"opii"); CHECK(s.choices.front().kind==Kind::Variant);
+            [model input:"esc"];
+            s.associations=true; s.variants=false; [model saveSettings];
             CHECK(s.phrases.size()==2 && s.counts.size()==4);
             type(model,"qojd"); CHECK(s.choices.front().text=="挑字");
             [model removeKeys:@[@"qojd|挑字"] phrases:YES];
             CHECK(s.choices.front().text=="提案" && s.phrases.size()==1 && s.counts.size()==4);
             CHECK(s.phrases.count("yrdeqnjd|這樣打字"));
         } else if(stage=="delete-rank") {
+            CHECK(s.associations && !s.variants);
+            type(model,"opii");
+            CHECK(std::none_of(s.choices.begin(),s.choices.end(),[](auto &c){return c.kind==Kind::Variant;}));
+            [model input:"esc"];
             CHECK(s.phrases.size()==1 && s.counts.size()==4);
             CHECK(!s.phrases.count("qojd|挑字"));
             [model removeKeys:@[@"qo|挑"] phrases:NO];
@@ -102,6 +131,20 @@ int main(int argc,const char **argv) {
         } else if(stage=="verify") {
             CHECK(s.phrases.size()==1 && s.counts.size()==3 && !s.counts.count("qo|挑"));
             CHECK(s.phrases.count("yrdeqnjd|這樣打字"));
+            type(model,"ha"); choose(model,"香");
+            CHECK(s.associating() && s.marked().empty() && s.choices.front().text=="港");
+            [model input:"1"]; CHECK(s.counts.at("haeu|香港")==1);
+            [model input:"delete"]; [model saveVocabulary];
+            CHECK(!s.counts.count("haeu|香港") && !s.associating());
+            type(model,"onmk"); choose(model,"今天");
+            for(int i=0;i<4;i++) [model input:"1"];
+            CHECK(s.associationContext()=="今天天氣很好" && s.phrases.size()==1);
+            [model saveVocabulary];
+            NSData *json=[NSJSONSerialization dataWithJSONObject:[prefs persistentDomainForName:domain] options:0 error:nil];
+            NSString *saved=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+            CHECK(saved.length && ![saved containsString:@"今天天氣很好"]);
+            SQModel *another=[[SQModel alloc] initWithPersistence:YES];
+            CHECK(!another->state->associating() && another->state->associationContext().empty());
             [prefs removePersistentDomainForName:domain];
         } else return 2;
         [prefs synchronize];

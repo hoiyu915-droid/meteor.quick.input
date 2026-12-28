@@ -42,7 +42,45 @@ for word, count in rows("local.tsv"):
 for c in codes:
     freq.setdefault(c, 0)
 
+# Apply a known root confusion only to the indicated character, not to
+# every occurrence of a key in the dictionary. Keep Quick.tsv unchanged.
+aliases = defaultdict(list)
+for line in (DATA / "variants.tsv").read_text(encoding="utf-8").splitlines():
+    if not line.strip() or line.startswith("#"):
+        continue
+    char, standard, alternate = line.split()
+    if (standard not in codes.get(char, ()) or alternate in codes[char] or
+            len(standard) != len(alternate) or not alternate.isascii() or
+            not alternate.isalpha() or not alternate.islower()):
+        raise ValueError(f"Invalid character alias: {line!r}")
+    aliases[char, standard].append(alternate)
+
+# A continuation never becomes a normal Quick entry. Compile the alternatives
+# into ordered, unique next characters for each intermediate prefix.
+continuations = defaultdict(list)
+for line in (DATA / "associations.tsv").read_text(encoding="utf-8").splitlines():
+    if not line.strip() or line.startswith("#"):
+        continue
+    prefix, *tails = line.split()
+    if not tails or len(tails) != len(set(tails)):
+        raise ValueError(f"Missing or duplicate continuation: {line!r}")
+    for tail in tails:
+        if prefix == "-":
+            if len(tail) > 10 or not all(map(han, tail)):
+                raise ValueError(f"Invalid association exclusion: {tail!r}")
+            if tail not in continuations["-"]:
+                continuations["-"].append(tail)
+            continue
+        word = prefix + tail
+        if len(word) > 10 or not all(c in codes for c in word):
+            raise ValueError(f"Invalid continuation: {word!r}")
+        for i in range(len(prefix), len(word)):
+            options = continuations[word[:i]]
+            if word[i] not in options:
+                options.append(word[i])
+
 items = []
+variants = set()
 stats = Counter()
 for word, count in freq.items():
     if not 1 <= len(word) <= 10 or not all(c in codes for c in word):
@@ -56,6 +94,14 @@ for word, count in freq.items():
         for p in parts:
             pos += len(p)
             bit |= 1 << (pos - 1)
+        # Each occurrence can take its own reading (e.g. 看看 and 每年).
+        # Never apply a substitution transitively or past a word boundary.
+        if any((c, p) in aliases for c, p in zip(word, parts)) and not any(
+                blocked in word for blocked in continuations.get("-", ())):
+            readings = [(p, *aliases.get((c, p), ())) for c, p in zip(word, parts)]
+            for reading in product(*readings):
+                if reading != parts:
+                    variants.add(("".join(reading), k, word))
         score = math.log(count + 0.35) - 16.5 + min(2.3*(len(word)-1), 6.7)
         if len(word) == 1 and count == 0:
             try: word.encode("big5hkscs")
@@ -70,6 +116,12 @@ stats["keys"] = len(set(item[0] for item in items))
 with (DEST/"Quick.tsv").open("w", encoding="utf-8", newline="\n") as stream:
     for key, neg, word, mask in items:
         stream.write(f"{key}\t{mask}\t{-neg}\t{word}\n")
+with (DEST/"Variants.tsv").open("w", encoding="utf-8", newline="\n") as stream:
+    for row in sorted(variants):
+        stream.write("\t".join(row) + "\n")
+with (DEST/"Associations.tsv").open("w", encoding="utf-8", newline="\n") as stream:
+    for prefix, chars in sorted(continuations.items()):
+        stream.write("\t".join([prefix] + chars) + "\n")
 assert stats['characters'] >= 25000 and stats['phrases'] >= 135000
 (DEST/'dictionary.json').write_text(json.dumps(dict(stats), sort_keys=True, indent=2)+'\n')
 print(dict(stats))

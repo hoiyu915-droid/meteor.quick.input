@@ -6,7 +6,7 @@ sandbox=$(mktemp -d "${TMPDIR%/}/FlowQuick-Preferences.XXXXXX")
 trap 'rm -rf "$sandbox"' EXIT
 app="$sandbox/Test.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
-cp Build/Quick.tsv Data/english.txt "$app/Resources"
+cp Build/Quick.tsv Build/Variants.tsv Build/Associations.tsv Data/english.txt "$app/Resources"
 python3 - "$app/Info.plist" <<'PY'
 import plistlib,sys,uuid
 with open(sys.argv[1],"wb") as f:

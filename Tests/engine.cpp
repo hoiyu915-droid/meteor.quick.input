@@ -1,7 +1,9 @@
 #include "../Engine/Quick.hpp"
 #include <iostream>
 #include <chrono>
+#include <fstream>
 #include <random>
+#include <sstream>
 #include <cassert>
 using namespace std;
 using namespace quick;
@@ -14,11 +16,69 @@ static size_t findChoice(const vector<Choice>& choices,const string &wanted) {
     size_t i=0; for(auto &c:choices) { if(c.text==wanted) return i; i++; }
     return string::npos;
 }
-int main() {
+static int checkPredictionTables(const Dictionary &d,bool compareAll) {
+    ifstream words("Build/Quick.tsv"), variants("Build/Variants.tsv"), rules("Build/Associations.tsv");
+    EXPECT(words && variants && rules);
+    string line,alt,code,text;
+    size_t tested=0,firstPage=0,edges=0;
+    unordered_set<string> forbidden,initials;
+    while(getline(rules,line)) {
+        istringstream fields(line);
+        fields>>code;
+        if(code=="-") while(fields>>text) forbidden.insert(text);
+    }
+    while(getline(variants,line)) {
+        istringstream fields(line);
+        EXPECT(fields>>alt>>code>>text);
+        auto items=d.suggest(alt,{});
+        auto pos=findChoice(items,text);
+        EXPECT(pos!=string::npos && items[pos].used==alt.size());
+        EXPECT(items[pos].code==code || items[pos].kind==Kind::Match);
+        if(pos<9) ++firstPage;
+        ++tested;
+    }
+    string previousCode;
+    size_t compared=0;
+    while(getline(words,line)) {
+        text=line.substr(line.find_last_of('\t')+1);
+        size_t size=static_cast<unsigned char>(text[0])>=240?4:3;
+        if(text.size()>size) initials.insert(text.substr(0,size));
+        if(!compareAll) continue;
+        code=line.substr(0,line.find('\t'));
+        if(code==previousCode) continue;
+        previousCode=code;
+        auto before=d.suggest(code,{},true,true,true,true,nullptr,false);
+        auto after=d.suggest(code,{});
+        EXPECT(!before.empty() && !after.empty());
+        if(before.front().text!=after.front().text) cerr<<"Changed first candidate: "<<code<<"\n";
+        EXPECT(before.front().text==after.front().text && before.front().used==after.front().used);
+        ++compared;
+    }
+    EXPECT(tested && !forbidden.empty() && initials.size()>5000);
+    for(const auto &first:initials) {
+        unordered_set<string> seen;
+        for(const auto &item:d.associate(first,{})) {
+            EXPECT(item.used==0 && item.kind==Kind::Association && item.chars==1);
+            EXPECT((item.text.size()==3 || item.text.size()==4) && seen.insert(item.text).second);
+            EXPECT(!forbidden.count(first) && !forbidden.count(item.text) && !forbidden.count(first+item.text));
+            ++edges;
+        }
+    }
+    cout<<"PASS "<<tested<<" aliases ("<<firstPage<<" on page one), "<<initials.size()
+        <<" phrase initials and "<<edges<<" next characters\n";
+    if(compareAll) {
+        EXPECT(compared==d.size());
+        cout<<"PASS first candidates unchanged for all "<<compared<<" codes\n";
+    }
+    return 0;
+}
+int main(int argc,char **argv) {
+    if(argc>2 || (argc==2 && string(argv[1])!="--all-codes")) return 2;
     auto before=chrono::steady_clock::now();
     Dictionary d("Build/Quick.tsv","Data/english.txt");
     auto start=chrono::steady_clock::now();
     cout<<"Loaded "<<d.size()<<" dictionary keys in "<<chrono::duration<double,milli>(start-before).count()<<" ms\n";
+    if(checkPredictionTables(d,argc==2)) return 1;
     for(auto t: vector<pair<string,string>>{{"onmk","今天"},{"mk","天"},{"hiao","我是"},
         {"yrdeqnjd","這樣"},{"qnjd","打字"},{"qnkd","打架"},{"ab","明"},{"a'b","日月"},
         {"on'mk","今天"},{"haeu","香港"},{"ofvd","你好"},{"hibeof","我愛你"},{"abmk","明天"},
@@ -69,6 +129,144 @@ int main() {
     auto chooseText=[](Session &run,const string &word) {
         return run.choose(findChoice(run.choices,word));
     };
+    // Character-specific alternate roots must not turn every O into H.
+    for(auto &pair:vector<pair<string,string>>{{"opii","怎麼"},{"op'ii","怎麼"},
+            {"opde","怎樣"},{"opiide","怎麼樣"},{"opiiyj","怎麼辦"}}) {
+        auto alt=d.suggest(pair.first,{},false,false,false,false);
+        EXPECT(alt.front().text==pair.second && alt.front().kind==Kind::Variant);
+        EXPECT(alt.front().used==pair.first.size() && alt.front().code.rfind("hp",0)==0);
+        EXPECT(alt.front().learnKey==alt.front().code+"|"+pair.second);
+        EXPECT(findChoice(alt,pair.first)!=string::npos);
+    }
+    EXPECT(d.suggest("hpii",{}).front().kind==Kind::Match);
+    EXPECT(d.suggest("hpii",{}).front().text=="怎麼");
+    EXPECT(d.suggest("op",{}).front().text=="化");
+    EXPECT(findChoice(d.suggest("op",{}),"人心")<9 && findChoice(d.suggest("op",{}),"怎")<9);
+    EXPECT(findChoice(d.suggest("o'pii",{}),"怎麼")==string::npos);
+    EXPECT(findChoice(d.suggest("opii",{},true,true,true,true,nullptr,false),"怎麼")==string::npos);
+    EXPECT(d.suggest("opiiMac",{}).front().text=="怎麼Mac");
+    EXPECT(findChoice(d.suggest("onmk",{}),"今天")==0);
+    // Different full forms, generation-specific readings and plausible
+    // mis-splits. The user still sees the canonical code of the chosen word.
+    for(auto &pair:vector<pair<string,string>>{{"oshu","乍看"},{"uelk","函數"},{"ychi","贏得"},
+            {"mtib","豆腐"},{"bfojii","為什麼"},{"viym","線上"},{"yryv","這裡"},
+            {"pchi","真的"},{"ippn","能夠"},{"onhq","今年"},{"oqvs","牛奶"},
+            {"myhj","下午"},{"himk","每天"},{"ouhm","先生"},{"qubu","看見"},
+            {"ququ","看看"},{"osqu","乍看"},{"hihq","每年"},{"hi'hq","每年"}}) {
+        auto items=d.suggest(pair.first,{});
+        size_t index=findChoice(items,pair.second);
+        EXPECT(index<9 && items[index].kind==Kind::Variant && items[index].used==pair.first.size());
+        auto native=d.suggest(items[index].code,{},true,true,true,true,nullptr,false);
+        EXPECT(findChoice(native,pair.second)!=string::npos);
+    }
+    EXPECT(d.suggest("onhq",{}).front().text=="創舉");
+    EXPECT(d.suggest("wkbf",{}).front().text=="默然");
+    EXPECT(d.suggest("bfojii",{}).front().text=="為什麼");
+    EXPECT(findChoice(d.suggest("hiao",{}),"每日")>=9);
+    EXPECT(findChoice(d.suggest("h'ihq",{}),"每年")==string::npos);
+    EXPECT(findChoice(d.suggest("onmk",{}),"今次")==string::npos);
+    EXPECT(findChoice(d.suggest("hior",{}),"我係")==string::npos);
+    for(auto &input:vector<string>{"","A","Mac今天","今天Mac","你好嗎","我哋","唔","佢"})
+        EXPECT(d.associate(input,{}).empty());
+    EXPECT(d.associate("嗎",{}).front().text=="啡");
+    EXPECT(d.associate("關",{}).front().text=="係");
+    EXPECT(d.associate("食",{}).front().text=="物");
+    EXPECT(d.suggest("hird",{}).front().text=="我哋");
+    for(auto &code:vector<string>{"hi","of","hir","ofr"})
+        for(auto &c:d.suggest(code,{})) if(c.kind==Kind::Extension)
+            EXPECT(c.text!="我哋" && c.text!="你哋" && c.text!="我係" && c.text!="你係");
+    PhraseBook slang{{"hird|我哋",{"hird","我哋",10,100}}};
+    EXPECT(d.validPhrase(slang.begin()->second));
+    for(auto &item:vector<pair<string,string>>{{"我","哋"},{"我","係"},{"你","哋"},{"你","係"},
+            {"今","次"},{"好","嘅"},{"多謝","晒"},{"聽","日"},{"返","工"},{"返","屋"},
+            {"食","飯"},{"點","解"},{"呢","個"},{"屋","企"},{"香港人","嘅"}}) {
+        auto options=d.associate(item.first,{{"hird|我哋",100}},&slang);
+        EXPECT(findChoice(options,item.second)==string::npos);
+    }
+    PhraseBook trained{{"qojd|挑字",{"qojd","挑字",10,1}}};
+    // 「挑字眼」 already offers 字 far down the list without any learning.
+    auto baseRank=findChoice(d.associate("挑",{}),"字");
+    EXPECT(baseRank>0 && findChoice(d.associate("挑",{},&trained),"字")==baseRank);
+    trained.begin()->second.uses=2;
+    EXPECT(d.associate("挑",{},&trained).front().text=="字");
+    for(auto &context:vector<string>{"香","香港","香港人","今天","怎麼","一","關","新年","挑","我們"}) {
+        unordered_set<string> seen;
+        auto options=d.associate(context,{});
+        EXPECT(!options.empty());
+        for(const auto &c:options) {
+            EXPECT(c.kind==Kind::Association && c.used==0 && c.chars==1);
+            EXPECT(seen.insert(c.text).second && (c.text.size()==3 || c.text.size()==4));
+        }
+    }
+    Counts freq; Session chain(d,freq);
+    auto selectFresh=[&](const string &code,const string &word) {
+        chain.reset(); type(chain,code); return chooseText(chain,word);
+    };
+    EXPECT(selectFresh("ha","香").insert=="香");
+    EXPECT(chain.associating() && chain.marked().empty() && chain.raw.empty());
+    EXPECT(chain.choices.front().text=="港" && findChoice(chain.choices,"水")<9);
+    EXPECT(chain.pages()>1 && !freq.count("haeu|香港"));
+    chain.spaceSelectsFirst=true;
+    EXPECT(chain.key(" ").insert.empty() && chain.page()==1);
+    EXPECT(chain.key("previous").handled && chain.page()==0);
+    EXPECT(chain.key("previous").handled && chain.page()+1==chain.pages());
+    EXPECT(chain.key("next").handled && chain.page()==0);
+    EXPECT(chain.key("1").insert=="港" && freq.at("haeu|香港")==1);
+    EXPECT(chain.associationContext()=="香港" && chain.choices.front().text=="人");
+    EXPECT(chain.key("1").insert=="人" && chain.associationContext()=="香港人");
+    EXPECT(chain.associating() && chain.marked().empty() && chain.phrases.empty() && chain.trials.empty());
+    auto escape=chain.key("esc");
+    EXPECT(escape.handled && !escape.cancelled && escape.insert.empty() && !chain.associating());
+    EXPECT(!chain.key("1").handled && chain.associationContext().empty());
+    selectFresh("rf","嗎"); EXPECT(chain.pages()==1 && !chain.key(" ").handled && !chain.associating());
+    selectFresh("rf","嗎"); EXPECT(!chain.key("9").handled && !chain.associating());
+    selectFresh("ha","香"); EXPECT(chain.key("1").insert=="港");
+    EXPECT(freq.at("haeu|香港")==2);
+    auto erase=chain.key("delete");
+    EXPECT(!erase.handled && erase.learn=="haeu|香港" && freq.at("haeu|香港")==1);
+    EXPECT(!chain.associating() && chain.key("delete").learn.empty());
+    for(const string key:{"return","right","left","0","raw"}) {
+        selectFresh("ha","香");
+        auto pass=chain.key(key);
+        EXPECT(!pass.handled && pass.insert.empty() && !chain.associating() && chain.choices.empty());
+    }
+    selectFresh("ha","香"); EXPECT(chain.finish().insert.empty() && !chain.associating());
+    selectFresh("ha","香"); EXPECT(chain.key(",").handled && chain.marked()=="，");
+    EXPECT(chain.key("2").insert=="," && !chain.associating());
+    selectFresh("ha","香"); EXPECT(chain.key("o").insert.empty() && chain.raw=="o");
+    type(chain,"nmkMac"); EXPECT(chain.key("1").insert=="今天Mac" && !chain.associating());
+    selectFresh("ha","香"); type(chain,"Mac"); EXPECT(chain.key("0").insert=="Mac" && !chain.associating());
+    selectFresh("ha","香"); EXPECT(chain.key("`").handled && chain.latin && !chain.associating());
+    EXPECT(!chain.key("a").handled && chain.key("esc").handled);
+    selectFresh("yrdeqnjd","這樣"); EXPECT(chain.raw=="qnjd" && !chain.associating());
+    EXPECT(chain.key("1").insert=="打字" && chain.associating());
+    chain.associations=false; chain.refresh(); EXPECT(chain.choices.empty());
+    EXPECT(selectFresh("opii","怎麼").insert=="怎麼" && !chain.associating());
+    EXPECT(freq.count("hpii|怎麼") && !freq.count("opii|怎麼"));
+    chain.associations=true; chain.variants=false;
+    type(chain,"opii"); EXPECT(findChoice(chain.choices,"怎麼")==string::npos);
+    chain.variants=true; chain.refresh(); EXPECT(chain.choices.front().text=="怎麼");
+    EXPECT(chain.key("1").insert=="怎麼" && chain.key("1").insert=="樣");
+    chain.learning=false; chain.spaceSelectsFirst=false;
+    auto beforeChain=freq;
+    for(auto &test:vector<pair<string,vector<string>>>{{"hion",{"我們","一","起","去","吃","飯"}},
+            {"onmk",{"今天","天","氣","很","好"}},{"of",{"你","好","嗎"}},{"opii",{"怎麼","樣"}}}) {
+        chain.reset(); type(chain,test.first);
+        for(const auto &expected:test.second) {
+            EXPECT(chain.key("1").insert==expected);
+            EXPECT(chain.raw.empty() && chain.marked().empty());
+        }
+    }
+    EXPECT(freq==beforeChain);
+    EXPECT(d.associate("新年",{}).front().text=="快" && d.associate("新年快",{}).front().text=="樂");
+    EXPECT(d.associate("明天幾點",{}).front().text=="見");
+    EXPECT(d.associate("我想",{}).front().text=="知" && d.associate("我想知",{}).front().text=="道");
+    chain.clearTrials(); selectFresh("vd","好");
+    for(int i=0;i<120;i++) {
+        EXPECT(chooseText(chain,"好").insert=="好" && chain.associating());
+        EXPECT(chain.associationContext().size()<=9*string("好").size());
+    }
+    EXPECT(chain.trials.empty() && chain.phrases.empty());
     EXPECT(findChoice(d.suggest("qojd",{}),"挑字")==string::npos);
     for(int i=1;i<=2;i++) {
         type(personal,"qojd");

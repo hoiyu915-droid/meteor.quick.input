@@ -12,7 +12,7 @@
 namespace quick {
 using std::string;
 using Counts = std::unordered_map<string, unsigned>;
-enum class Kind { Match, Corrected, Missing, Extension, Combined, Literal, Personal, Punctuation };
+enum class Kind { Match, Corrected, Missing, Extension, Combined, Literal, Personal, Punctuation, Variant, Association };
 
 struct Phrase {
     string code, text;
@@ -41,15 +41,26 @@ class Dictionary {
         int score;
     };
     std::unordered_map<string, std::vector<Entry>> table;
+    // Pointers into the immutable table. A text index avoids duplicating the
+    // lexicon or scanning it on every selection.
+    struct WordRef { const string *code; const Entry *row; };
+    std::vector<WordRef> wordsByText;
+    std::unordered_map<string, std::vector<string>> continuations, exclusions;
+    bool excludedPrediction(const string &text) const;
+    std::unordered_map<string, std::vector<WordRef>> variantsByCode;
     std::vector<string> orderedCodes;
     std::unordered_set<string> english;
     std::unordered_set<string> systemEnglish;
 public:
     Dictionary(const string &lexicon, const string &englishPath);
+    Dictionary(const Dictionary &)=delete;
+    Dictionary &operator=(const Dictionary &)=delete;
     std::vector<Choice> suggest(const string &input, const Counts &counts,
                                 bool corrections=true, bool mixed=true,
                                 bool missing=true, bool extensions=true,
-                                const PhraseBook *personal=nullptr) const;
+                                const PhraseBook *personal=nullptr, bool variants=true) const;
+    std::vector<Choice> associate(const string &context, const Counts &counts,
+                                  const PhraseBook *personal=nullptr) const;
     bool validPhrase(const Phrase &phrase) const;
     size_t size() const { return table.size(); }
 };
@@ -67,6 +78,8 @@ class Session {
     PhraseTrials temporaryTrials;
     std::vector<std::pair<string,unsigned>> recent;
     std::vector<string> closingMarks;
+    string context;
+    std::pair<string,unsigned> lastAssociation;
     Phrase previous, run;
     bool withinComposition = false;
     std::chrono::steady_clock::time_point lastSelection;
@@ -81,6 +94,7 @@ public:
     PhraseTrials &trials;
     bool correction = true, mixed = true, learning = true, latin = false, spaceSelectsFirst = false;
     bool missing = true, extensions = true, learnPhrases = true;
+    bool associations = true, variants = true;
     string raw;
     std::vector<Choice> choices;
     size_t selected = 0;
@@ -90,6 +104,9 @@ public:
     Session &operator=(const Session &)=delete;
     void refresh();
     void reset();
+    void dismissAssociations();
+    bool associating() const { return !choices.empty() && choices.front().kind==Kind::Association; }
+    const string &associationContext() const { return context; }
     void breakSequence();
     void clearTrials();
     void forgetPhrase(const string &id);
