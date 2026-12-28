@@ -110,6 +110,7 @@ static bool testPunctuationKeys() {
     s.key(quote);
     return s.key("1").insert=="『" && s.key(quote).handled && s.key("1").insert=="』";
 }
+bool testInputModes();
 int main(int argc,const char **argv) {
     @autoreleasepool {
         NSString *domain=NSBundle.mainBundle.bundleIdentifier;
@@ -119,6 +120,8 @@ int main(int argc,const char **argv) {
         auto &s=*model->state;
         const std::string stage=argv[1];
         if(stage=="once") {
+            CHECK(testInputModes());
+            printf("PASS mode indicator, source, focus, settings, English passthrough and Chinese composition\n");
             CHECK(testLeftShift());
             printf("PASS solo left Shift, hold, right Shift, shortcuts, clicks, focus and toggle\n");
             CHECK(testPunctuationKeys());

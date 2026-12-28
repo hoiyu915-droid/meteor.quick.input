@@ -6,7 +6,7 @@ source Scripts/sign-code.sh
 identity=$(meteor_signing_identity)
 work="${FLOWQUICK_BUILD:-${TMPDIR%/}/FlowQuick-Build}"
 installer='速成連打・試打與安裝.app'
-name='速成連打-1.3.2'
+name='速成連打-1.3.3'
 app="$work/$installer"
 ime="$app/Contents/Resources/FlowQuick.app"
 codesign --verify --deep --strict --verbose=2 "$app"
@@ -23,8 +23,8 @@ fi
 diff -qr "$ime" "$work/FlowQuick.app"
 cmp Mac/使用說明.html "$ime/Contents/Resources/使用說明.html"
 for bundle in "$app" "$ime"; do
-    [ "$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")" = '1.3.2' ]
-    [ "$(plutil -extract CFBundleVersion raw "$bundle/Contents/Info.plist")" = '132' ]
+    [ "$(plutil -extract CFBundleShortVersionString raw "$bundle/Contents/Info.plist")" = '1.3.3' ]
+    [ "$(plutil -extract CFBundleVersion raw "$bundle/Contents/Info.plist")" = '141' ]
 done
 release=$(mktemp -d "$work/Release.XXXXXX")
 mkdir -p "$release/contents" "$release/mount" "$release/verification" 交付
@@ -59,7 +59,7 @@ python3 - <<'PY'
 import hashlib, subprocess, zipfile
 from pathlib import Path
 folder=Path('交付')
-archive=folder/'速成連打-1.3.2-原始碼.zip'
+archive=folder/'速成連打-1.3.3-原始碼.zip'
 roots=['README.md','.gitignore','.gitattributes','Engine','Data','Mac','Scripts','Tests','docs']
 if Path('.git').exists():
     names=subprocess.check_output(['git','ls-files','-z','--',*roots]).split(b'\0')
@@ -76,10 +76,10 @@ for f in files:
 for required in ['Data/variants.tsv','Data/associations.tsv','Scripts/sign-code.sh']:
     if Path(required) not in files: raise SystemExit('Missing source file: '+required)
 with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
-    for p in files: z.write(p,'FlowQuick-1.3.2/'+str(p))
+    for p in files: z.write(p,'FlowQuick-1.3.3/'+str(p))
 with zipfile.ZipFile(archive) as z:
     assert z.testzip() is None and len(z.namelist())==len(files)
-    for p in files: assert z.read('FlowQuick-1.3.2/'+str(p))==p.read_bytes()
+    for p in files: assert z.read('FlowQuick-1.3.3/'+str(p))==p.read_bytes()
 checks=[]
 for item in sorted(folder.iterdir()):
     if item.is_file() and item.suffix in ('.dmg','.zip','.png','.html'):
