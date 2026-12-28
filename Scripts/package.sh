@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=en_US.UTF-8
+source Scripts/sign-code.sh
+identity=$(meteor_signing_identity)
 work="${FLOWQUICK_BUILD:-${TMPDIR%/}/FlowQuick-Build}"
 installer='速成連打・試打與安裝.app'
 name='速成連打-1.2.1'
@@ -9,6 +11,15 @@ app="$work/$installer"
 ime="$app/Contents/Resources/FlowQuick.app"
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign --verify --deep --strict --verbose=2 "$ime"
+if [[ "$identity" != - ]]; then
+    for bundle in "$app" "$ime"; do
+        /usr/bin/codesign --verify --all-architectures --strict \
+            -R="certificate leaf = H\"$identity\"" "$bundle" || {
+            echo "安裝包的簽署與本機設定不符，請重新建置輸入法和試打器。" >&2
+            exit 2
+        }
+    done
+fi
 diff -qr "$ime" "$work/FlowQuick.app"
 cmp Mac/使用說明.html "$ime/Contents/Resources/使用說明.html"
 for bundle in "$app" "$ime"; do

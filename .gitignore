@@ -19,5 +19,11 @@ __pycache__/
 *.provisionprofile
 *.key
 *.pem
+*.cer
+*.der
+*.crt
+*.pfx
+*.keychain*
+identity.sha1
 *.xcuserstate
 xcuserdata/
