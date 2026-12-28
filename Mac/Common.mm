@@ -71,21 +71,59 @@ PhraseBook &sharedPhrases() {
 }
 @implementation SQModel {
     BOOL _persist;
+    BOOL _shiftHeld, _shiftArmed;
+    NSTimeInterval _shiftStarted;
     Counts _temporary;
 }
 - (instancetype)initWithPersistence:(BOOL)persist {
     if((self=[super init])) {
         _persist=persist;
+        _leftShiftEnabled=YES;
         state=std::make_unique<Session>(SQDictionary(),persist?sharedCounts():_temporary,
                                         persist?&sharedPhrases():nullptr,persist?&sharedTrials():nullptr);
         [self syncSettings];
     }
     return self;
 }
+- (void)cancelShiftTap {
+    _shiftHeld=_shiftArmed=NO;
+}
+- (BOOL)observeShift:(NSEvent *)event {
+    if(!_leftShiftEnabled) { [self cancelShiftTap]; return NO; }
+    if(event.type!=NSEventTypeFlagsChanged) {
+        // Any intermediate key or click disqualifies the entire press.
+        _shiftArmed=NO;
+        return NO;
+    }
+    const auto flags=event.modifierFlags;
+    const BOOL wasHeld=_shiftHeld;
+    _shiftHeld=(flags & NSEventModifierFlagShift)!=0;
+    const auto shortcuts=NSEventModifierFlagOption | NSEventModifierFlagControl |
+                         NSEventModifierFlagCommand | NSEventModifierFlagFunction;
+    // Modifier flags merge both sides. Use the physical key code as well,
+    // and never re-arm while either Shift remains down.
+    if(event.keyCode!=kVK_Shift || (flags & shortcuts)) {
+        _shiftArmed=NO;
+        return NO;
+    }
+    if(_shiftHeld) {
+        if(!wasHeld) {
+            _shiftStarted=event.timestamp;
+            _shiftArmed=YES;
+        }
+        return NO;
+    }
+    const NSTimeInterval duration=event.timestamp-_shiftStarted;
+    const BOOL toggle=wasHeld && _shiftArmed && duration>=0 && duration<=0.30;
+    _shiftArmed=NO;
+    return toggle;
+}
 - (void)syncSettings {
+    [self cancelShiftTap];
     if(!_persist) return;
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
     self.classic=[ud boolForKey:@"ClassicPanel"];
+    self.leftShiftEnabled=![ud boolForKey:@"DisableLeftShift"];
     state->spaceSelectsFirst=[ud boolForKey:@"SpaceSelectsFirst"];
     state->learning=![ud boolForKey:@"DisableLearning"];
     state->correction=![ud boolForKey:@"DisableCorrection"];
@@ -102,6 +140,7 @@ PhraseBook &sharedPhrases() {
     if(!_persist) return;
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
     [ud setBool:self.classic forKey:@"ClassicPanel"];
+    [ud setBool:!self.leftShiftEnabled forKey:@"DisableLeftShift"];
     [ud setBool:state->spaceSelectsFirst forKey:@"SpaceSelectsFirst"];
     [ud setBool:!state->learning forKey:@"DisableLearning"];
     [ud setBool:!state->correction forKey:@"DisableCorrection"];
@@ -264,7 +303,7 @@ static void bevel(NSRect r,bool raised) {
 @implementation SQBar {
     NSMutableArray<SQCell *> *_cells;
     SQCell *_prev,*_next;
-    NSString *_header,*_pages;
+    NSString *_header,*_pages,*_emptyHelp;
     CGFloat _sizes[9];
     NSInteger _count;
     CGFloat _desiredWidth;
@@ -297,8 +336,10 @@ static void bevel(NSRect r,bool raised) {
     _classic=model.classic;
     _prev.classic=_next.classic=_classic;
     [_prev setNeedsDisplay:YES]; [_next setNeedsDisplay:YES];
-    _header=s.raw.empty() ? (s.latin?@"英文直打　 ·　 按 ` 回到速成":@"速成連打　 ·　 輸入字母即可選字") :
+    _header=s.raw.empty() ? (s.latin?@"英文直打":@"速成連打　 ·　 輸入字母即可選字") :
         [NSString stringWithFormat:@"%@    %@",SQText(s.raw),SQText(roots(s.raw))];
+    _emptyHelp=s.latin?@"空白輸入空格　　1–9 輸入數字　　標點使用半形":
+        (_classic?@"1–9 選字　　空白換頁　　↵ 確認　　Esc 取消":@"1–9 選字　　空白或 ↓ 翻頁　　↵ 確認　　Esc 取消");
     if(!s.choices.empty() && s.choices.front().kind==Kind::Combined)
         _header=[NSString stringWithFormat:@"%@    %@",SQText(s.raw),SQText(s.choices.front().code)];
     if(!s.choices.empty() && s.choices.front().kind==Kind::Literal)
@@ -397,7 +438,7 @@ static void bevel(NSRect r,bool raised) {
         textLine(_header,NSMakeRect(13,2,b.size.width-181,21),[NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium],NSColor.secondaryLabelColor);
         CGFloat padding=_prev.hidden?13:59;
         textLine(_pages,NSMakeRect(b.size.width-padding-112,2,112,21),[NSFont monospacedDigitSystemFontOfSize:11.2 weight:NSFontWeightRegular],NSColor.secondaryLabelColor,NSTextAlignmentRight);
-        if(!_count) textLine(@"1–9 選字　　空白或 ↓ 翻頁　　↵ 確認　　Esc 取消",NSMakeRect(13,23,b.size.width-26,b.size.height-27),[NSFont systemFontOfSize:14],NSColor.secondaryLabelColor);
+        if(!_count) textLine(_emptyHelp,NSMakeRect(13,23,b.size.width-26,b.size.height-27),[NSFont systemFontOfSize:14],NSColor.secondaryLabelColor);
         return;
     }
     strip(b,0xd5d5d5); bevel(b,true);
@@ -405,6 +446,6 @@ static void bevel(NSRect r,bool raised) {
     textLine(_pages,NSMakeRect(b.size.width-182,3,122,24),[NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium],SQColor(0x414752),NSTextAlignmentRight);
     NSRect r=NSMakeRect(4,29,b.size.width-8,b.size.height-33);
     strip(r,0xffffff); bevel(r,false);
-    if(!_count) textLine(@"1–9 選字　　空白換頁　　↵ 確認　　Esc 取消",NSInsetRect(r,9,3),[NSFont systemFontOfSize:15],SQColor(0x636975));
+    if(!_count) textLine(_emptyHelp,NSInsetRect(r,9,3),[NSFont systemFontOfSize:15],SQColor(0x636975));
 }
 @end

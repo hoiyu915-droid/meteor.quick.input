@@ -13,10 +13,10 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         NSDictionary *targets=@{@"--interactive":@"今天Mac這樣打字", @"--phrases":@"挑字挑字挑字",
             @"--punctuation":@"今天，我是,《日月》", @"--quotes":@"「日月」『今天』",
-            @"--associations":@"香港人，怎麼樣，今天天氣很好。"};
+            @"--associations":@"香港人，怎麼樣，今天天氣很好。", @"--shift":@"這是Hello, Mac! 123今天"};
         NSString *expected=argc==2?targets[[NSString stringWithUTF8String:argv[1]]]:nil;
         if(!expected) {
-            fprintf(stderr,"Usage: Scripts/live-test.sh --interactive | --phrases | --punctuation | --quotes | --associations\n");
+            fprintf(stderr,"Usage: Scripts/live-test.sh --interactive | --phrases | --punctuation | --quotes | --associations | --shift\n");
             return 2;
         }
         [NSApplication sharedApplication];

@@ -79,7 +79,7 @@ int main(int argc,char **argv) {
     auto start=chrono::steady_clock::now();
     cout<<"Loaded "<<d.size()<<" dictionary keys in "<<chrono::duration<double,milli>(start-before).count()<<" ms\n";
     if(checkPredictionTables(d,argc==2)) return 1;
-    for(auto t: vector<pair<string,string>>{{"onmk","今天"},{"mk","天"},{"hiao","我是"},
+    for(auto t: vector<pair<string,string>>{{"onmk","今天"},{"mk","天"},{"hiao","我是"},{"yrao","這是"},
         {"yrdeqnjd","這樣"},{"qnjd","打字"},{"qnkd","打架"},{"ab","明"},{"a'b","日月"},
         {"on'mk","今天"},{"haeu","香港"},{"ofvd","你好"},{"hibeof","我愛你"},{"abmk","明天"},
         {"tcwdcisr","蘋果公司"},{"jnohei","輸入法"},{"onmkMac","今天Mac"},{"onmkmeeting","今天meeting"},
@@ -384,6 +384,38 @@ int main(int argc,char **argv) {
     EXPECT(!s.key(" ").handled);
     EXPECT(s.key("`").handled); EXPECT(!s.key("h").handled); EXPECT(s.key("esc").handled);
     EXPECT(!s.latin); EXPECT(!s.key("9").handled);
+    {
+        Counts blank;
+        Session direct(d,blank);
+        EXPECT(direct.key("shiftTap").handled && direct.latin);
+        for(char ch:string("Hello, Mac! 123. test@example.com / 'Quotes'")) {
+            auto r=direct.key(string(1,ch));
+            EXPECT(!r.handled && r.insert.empty() && direct.raw.empty() && direct.choices.empty());
+        }
+        EXPECT(direct.key("shiftTap").handled && !direct.latin);
+        type(direct,"onmk");
+        EXPECT(direct.choices.front().text=="今天");
+        auto unconverted=direct.key("shiftTap");
+        EXPECT(unconverted.insert=="onmk" && unconverted.learn.empty() && direct.latin);
+        EXPECT(direct.key("esc").handled && !direct.latin);
+        type(direct,"iPhone");
+        EXPECT(direct.key("shiftTap").insert=="iPhone" && direct.latin);
+        EXPECT(direct.key("`").handled && !direct.latin);
+        type(direct,"onmk");
+        EXPECT(direct.key("`").insert=="今天" && direct.latin);
+        EXPECT(blank.empty() && direct.phrases.empty() && direct.trials.empty());
+        direct.key("shiftTap"); direct.key(",");
+        EXPECT(direct.key("shiftTap").insert=="，" && direct.latin && direct.marked().empty());
+        direct.key("shiftTap"); direct.key(","); direct.key("right");
+        EXPECT(direct.key("shiftTap").insert=="," && direct.latin && direct.marked().empty());
+        direct.key("esc"); type(direct,"onmk");
+        EXPECT(direct.key("1").insert=="今天" && direct.associating());
+        EXPECT(direct.key("shiftTap").insert.empty() && direct.latin && !direct.associating());
+        EXPECT(direct.key("shiftTap").handled && !direct.latin && direct.choices.empty());
+        type(direct,"yrao");
+        EXPECT(direct.marked()=="yrao" && direct.choices.front().text=="這是");
+        EXPECT(direct.key("1").insert=="這是" && direct.marked().empty());
+    }
     type(s,"hi"); size_t last=s.pages()-1; s.key("previous"); EXPECT(s.page()==last);
     s.key(" "); EXPECT(s.page()==0); s.key("esc");
     auto t=chrono::steady_clock::now();
