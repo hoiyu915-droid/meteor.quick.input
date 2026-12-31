@@ -387,31 +387,31 @@ int main(int argc,char **argv) {
     {
         Counts blank;
         Session direct(d,blank);
-        EXPECT(direct.key("shiftTap").handled && direct.latin);
+        EXPECT(direct.key("modifierTap").handled && direct.latin);
         for(char ch:string("Hello, Mac! 123. test@example.com / 'Quotes'")) {
             auto r=direct.key(string(1,ch));
             EXPECT(!r.handled && r.insert.empty() && direct.raw.empty() && direct.choices.empty());
         }
-        EXPECT(direct.key("shiftTap").handled && !direct.latin);
+        EXPECT(direct.key("modifierTap").handled && !direct.latin);
         type(direct,"onmk");
         EXPECT(direct.choices.front().text=="今天");
-        auto unconverted=direct.key("shiftTap");
+        auto unconverted=direct.key("modifierTap");
         EXPECT(unconverted.insert=="onmk" && unconverted.learn.empty() && direct.latin);
         EXPECT(direct.key("esc").handled && !direct.latin);
         type(direct,"iPhone");
-        EXPECT(direct.key("shiftTap").insert=="iPhone" && direct.latin);
+        EXPECT(direct.key("modifierTap").insert=="iPhone" && direct.latin);
         EXPECT(direct.key("`").handled && !direct.latin);
         type(direct,"onmk");
         EXPECT(direct.key("`").insert=="今天" && direct.latin);
         EXPECT(blank.empty() && direct.phrases.empty() && direct.trials.empty());
-        direct.key("shiftTap"); direct.key(",");
-        EXPECT(direct.key("shiftTap").insert=="，" && direct.latin && direct.marked().empty());
-        direct.key("shiftTap"); direct.key(","); direct.key("right");
-        EXPECT(direct.key("shiftTap").insert=="," && direct.latin && direct.marked().empty());
+        direct.key("modifierTap"); direct.key(",");
+        EXPECT(direct.key("modifierTap").insert=="，" && direct.latin && direct.marked().empty());
+        direct.key("modifierTap"); direct.key(","); direct.key("right");
+        EXPECT(direct.key("modifierTap").insert=="," && direct.latin && direct.marked().empty());
         direct.key("esc"); type(direct,"onmk");
         EXPECT(direct.key("1").insert=="今天" && direct.associating());
-        EXPECT(direct.key("shiftTap").insert.empty() && direct.latin && !direct.associating());
-        EXPECT(direct.key("shiftTap").handled && !direct.latin && direct.choices.empty());
+        EXPECT(direct.key("modifierTap").insert.empty() && direct.latin && !direct.associating());
+        EXPECT(direct.key("modifierTap").handled && !direct.latin && direct.choices.empty());
         type(direct,"yrao");
         EXPECT(direct.marked()=="yrao" && direct.choices.front().text=="這是");
         EXPECT(direct.key("1").insert=="這是" && direct.marked().empty());

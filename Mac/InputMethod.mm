@@ -54,7 +54,7 @@ static NSString *SQOtherGlyph(NSDictionary *source) {
 // The independent menu also works on ABC, where there is no IMK client.
 enum SQOption : NSInteger {
     SQLeftShift=1,SQMixed,SQCorrection,SQVariants,SQMissing,SQExtensions,SQAssociations,
-    SQLearning,SQPhrases,SQSpace,SQStyle
+    SQLearning,SQPhrases,SQSpace,SQStyle,SQControl
 };
 static void SQAppendOptions(NSMenu *m,SQModel *model,id target) {
     auto option=^(NSString *title,SQOption key,BOOL on) {
@@ -62,6 +62,7 @@ static void SQAppendOptions(NSMenu *m,SQModel *model,id target) {
         item.tag=key; item.target=target; item.state=on?NSControlStateValueOn:NSControlStateValueOff;
     };
     option(@"左 Shift 切換中英文",SQLeftShift,model.leftShiftEnabled);
+    option(@"Ctrl 切換中英文",SQControl,model.controlEnabled);
     option(@"中英混打",SQMixed,model->state->mixed);
     option(@"近鍵建議",SQCorrection,model->state->correction);
     option(@"易混字根",SQVariants,model->state->variants);
@@ -82,6 +83,7 @@ static BOOL SQToggleOption(SQModel *model,id sender) {
     auto &s=*model->state;
     switch([item tag]) {
         case SQLeftShift: model.leftShiftEnabled=!model.leftShiftEnabled; break;
+        case SQControl: model.controlEnabled=!model.controlEnabled; break;
         case SQMixed: s.mixed=!s.mixed; break;
         case SQCorrection: s.correction=!s.correction; break;
         case SQVariants: s.variants=!s.variants; break;
@@ -94,7 +96,7 @@ static BOOL SQToggleOption(SQModel *model,id sender) {
         case SQStyle: model.classic=!model.classic; break;
         default: return NO;
     }
-    [model cancelShiftTap];
+    [model cancelModifierTap];
     [model saveSettings]; s.refresh();
     return YES;
 }
@@ -344,7 +346,7 @@ static SQModeIndicator *modeIndicator;
 }
 - (void)inputControllerWillClose {
     [modeIndicator deactivate:self];
-    [_model cancelShiftTap];
+    [_model cancelModifierTap];
     [_modeHint orderOut:nil]; _modeHint=nil; _modeLabel=nil;
     [_panel orderOut:nil]; _panel=nil; _bar=nil; _material=nil;
     _model->state->reset();
@@ -449,7 +451,7 @@ static SQModeIndicator *modeIndicator;
     } @finally { _changing=NO; }
 }
 - (void)picked:(NSInteger)slot {
-    [_model cancelShiftTap];
+    [_model cancelModifierTap];
     [self checkAssociationCaret:self.client];
     if(!_model->state->raw.empty() || _model->state->associating()) {
         Result r=slot<0 ? [_model input:slot==-1?"previous":"next"] :
@@ -459,10 +461,10 @@ static SQModeIndicator *modeIndicator;
 }
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
     if(_changing || !_model || !event || !sender) return NO;
-    const BOOL tapped=[_model observeShift:event];
+    const BOOL tapped=[_model observeModifierTap:event];
     if(event.type==NSEventTypeFlagsChanged) {
         if(tapped) {
-            [self apply:[_model input:"shiftTap"] to:sender];
+            [self apply:[_model input:"modifierTap"] to:sender];
             [modeIndicator activate:self];
             [self showModeForClient:sender];
         }
@@ -500,7 +502,7 @@ static SQModeIndicator *modeIndicator;
 }
 - (void)commitComposition:(id)sender {
     if(_changing || !_model) return;
-    [_model cancelShiftTap];
+    [_model cancelModifierTap];
     if(!_model->state->raw.empty()) {
         auto r=_model->state->finish();
         [self apply:r to:sender?:self.client];
@@ -508,7 +510,7 @@ static SQModeIndicator *modeIndicator;
     [self hidePalettes];
 }
 - (void)cancelComposition {
-    [_model cancelShiftTap];
+    [_model cancelModifierTap];
     if(_changing || !_model || (_model->state->raw.empty() && !_model->state->associating())) return;
     auto result=[_model input:"esc"];
     [self apply:result to:self.client];
@@ -533,7 +535,7 @@ static SQModeIndicator *modeIndicator;
     else [self hidePalettes];
 }
 - (void)changeLatin:(id)sender {
-    [_model cancelShiftTap];
+    [_model cancelModifierTap];
     auto r=[_model input:"`"];
     [self apply:r to:self.client];
     [modeIndicator activate:self];

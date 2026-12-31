@@ -67,14 +67,17 @@ bool testInputModes() {
     controller.view=view;
     SQModel *model=[[SQModel alloc] initWithPersistence:NO];
     [controller setValue:model forKey:@"model"];
-    auto send=[&](NSString *s,unsigned short code, double time=0.) {
+    auto send=[&](NSString *s,unsigned short code, double time=0., NSEventModifierFlags flags=0) {
         NSEvent *ev=[NSEvent keyEventWithType:s?NSEventTypeKeyDown:NSEventTypeFlagsChanged
-            location:NSZeroPoint modifierFlags:time==1?NSEventModifierFlagShift:0 timestamp:time
+            location:NSZeroPoint modifierFlags:flags timestamp:time
             windowNumber:0 context:nil characters:s?:@"" charactersIgnoringModifiers:s?:@""
             isARepeat:NO keyCode:code];
         return [controller handleEvent:ev client:view];
     };
-    auto tap=[&] { return !send(nil,kVK_Shift,1) && !send(nil,kVK_Shift,1.1); };
+    auto tap=[&](UInt16 code=kVK_Shift) {
+        return !send(nil,code,1,code==kVK_Shift?NSEventModifierFlagShift:NSEventModifierFlagControl) &&
+            !send(nil,code,1.1);
+    };
     auto type=[&](const std::string &keys) {
         for(char k:keys) if(!send([NSString stringWithFormat:@"%c",k],kVK_ANSI_A)) return false;
         return true;
@@ -94,6 +97,18 @@ bool testInputModes() {
     VERIFY(type("Hello") && view.hasMarkedText && tap() && !view.hasMarkedText);
     VERIFY([view.string isEqual:@"這是Hello"] && [display.glyph isEqual:@"英"]);
     VERIFY(tap() && [display.glyph isEqual:@"中"]);
+    for(UInt16 code:{kVK_Control,kVK_RightControl}) {
+        VERIFY(!send(nil,code,1,NSEventModifierFlagControl) && [display.glyph isEqual:@"中"]);
+        VERIFY(!send(@"\003",kVK_ANSI_C,1.04,NSEventModifierFlagControl));
+        VERIFY(!send(nil,code,1.1) && [display.glyph isEqual:@"中"] && !model->state->latin);
+        VERIFY(!send(nil,code,1,NSEventModifierFlagControl));
+        [controller deactivateServer:view];
+        [controller activateServer:view];
+        VERIFY(!send(nil,code,1.1) && !model->state->latin);
+    }
+    VERIFY(type("Mac") && view.hasMarkedText && tap(kVK_Control) && !view.hasMarkedText);
+    VERIFY([view.string isEqual:@"這是HelloMac"] && [display.glyph isEqual:@"英"] && !type("x"));
+    VERIFY(tap(kVK_RightControl) && [display.glyph isEqual:@"中"]);
     VERIFY(send(@"`",kVK_ANSI_Grave) && [display.glyph isEqual:@"英"]);
     [controller changeLatin:nil];
     VERIFY([display.glyph isEqual:@"中"]);
@@ -108,7 +123,7 @@ bool testInputModes() {
     display.selected=YES;
     [controller activateServer:view];
     VERIFY([display.glyph isEqual:@"中"] && type("onmk1"));
-    VERIFY([view.string isEqual:@"這是Hello今天"] && !view.hasMarkedText && !view.window);
+    VERIFY([view.string isEqual:@"這是HelloMac今天"] && !view.hasMarkedText && !view.window);
     ModeController *next=[ModeController new];
     SQModel *nextModel=[[SQModel alloc] initWithPersistence:NO];
     [next setValue:nextModel forKey:@"model"];
@@ -140,7 +155,15 @@ bool testInputModes() {
     NSMenuItem *native=[[controller menu] itemWithTitle:@"左 Shift 切換中英文"];
     VERIFY(native && native.state==NSControlStateValueOff);
     [controller changeOption:@{kIMKCommandMenuItemName:native}];
-    VERIFY(model.leftShiftEnabled);
+    VERIFY(model.leftShiftEnabled && model.controlEnabled);
+    VERIFY(click(options,@"Ctrl 切換中英文") && !model.controlEnabled && model.leftShiftEnabled);
+    VERIFY(tap(kVK_Control) && model->state->latin);
+    VERIFY(tap(kVK_RightControl) && model->state->latin);
+    VERIFY(tap() && !model->state->latin);
+    native=[[controller menu] itemWithTitle:@"Ctrl 切換中英文"];
+    VERIFY(native && native.state==NSControlStateValueOff);
+    [controller changeOption:@{kIMKCommandMenuItemName:native}];
+    VERIFY(model.controlEnabled && tap(kVK_RightControl) && model->state->latin);
     for(NSMenuItem *item in options.itemArray) {
         if(item.isSeparatorItem) continue;
         NSMenuItem *original=[[controller menu] itemWithTitle:item.title];
@@ -159,6 +182,8 @@ bool testInputModes() {
     VERIFY([menu itemWithTitle:@"ABC"].state==NSControlStateValueOn);
     VERIFY(![menu itemWithTitle:@"英文直打　`"]);
     options=[menu itemWithTitle:@"速成連打設定"].submenu;
+    VERIFY(click(options,@"Ctrl 切換中英文") && !display.settingsModel.controlEnabled && model.controlEnabled);
+    VERIFY(click(options,@"Ctrl 切換中英文") && display.settingsModel.controlEnabled);
     BOOL previous=display.settingsModel.classic;
     VERIFY(click(options,@"經典灰框候選窗"));
     VERIFY(display.settingsModel.classic!=previous && !model.classic);

@@ -887,12 +887,12 @@ Result Session::key(const string &key) {
         out.insert=mark+out.insert;
         return out;
     }
-    if(key=="`" || key=="shiftTap") {
+    if(key=="`" || key=="modifierTap") {
         breakSequence();
         // Someone already typing English can switch mid-word. Keep their
         // literal letters (including case) without learning a Chinese choice.
         // The existing backtick shortcut still accepts the highlighted item.
-        if(!raw.empty() && key=="shiftTap") { out.insert=raw; reset(); }
+        if(!raw.empty() && key=="modifierTap") { out.insert=raw; reset(); }
         else if(!raw.empty()) out=finish();
         latin=!latin;
         return out;

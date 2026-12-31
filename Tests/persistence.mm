@@ -28,47 +28,82 @@ static bool testAssociationSequence() {
     return output=="香港人，怎麼樣，今天天氣很好。" && model->state->marked().empty() &&
         model->state->choices.empty() && model->state->phrases.empty();
 }
-// These events are only delivered to this isolated model, never posted.
-static bool testLeftShift() {
-    SQModel *m=[[SQModel alloc] initWithPersistence:NO];
-    auto flags=[&](NSUInteger code,NSUInteger f,double time) {
+// These events go only to the isolated model. A test counter can simulate
+// shortcuts consumed before the input method receives a key or mouse event.
+@interface TapModel : SQModel
+@property(nonatomic) uint64_t activity;
+@end
+@implementation TapModel
+- (uint64_t)shortcutEventCount { return self.activity; }
+@end
+static bool testModifierTaps() {
+    TapModel *m=[[TapModel alloc] initWithPersistence:NO];
+    auto flags=[&](UInt16 code,NSUInteger f,double time) {
         NSEvent *e=[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
             modifierFlags:f timestamp:time windowNumber:0 context:nil characters:@""
             charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code];
-        return [m observeShift:e];
+        return [m observeModifierTap:e];
     };
-    constexpr auto shift=NSEventModifierFlagShift;
-    auto down=[&]{return flags(kVK_Shift,shift,10);};
-    auto up=[&]{return flags(kVK_Shift,0,10.1);};
-    if(!m.leftShiftEnabled || up() || down() || !up() || up()) return false;
-    if(down() || flags(kVK_Shift,0,10.31) || down() || flags(kVK_Shift,0,9.9)) return false;
+    constexpr auto shift=NSEventModifierFlagShift, ctrl=NSEventModifierFlagControl;
+    if(!m.leftShiftEnabled || !m.controlEnabled) return false;
     if(flags(kVK_RightShift,shift,10) || flags(kVK_RightShift,0,10.1)) return false;
-    if(down() || flags(kVK_RightShift,shift,10.02) || flags(kVK_RightShift,shift,10.04) || up()) return false;
-    if(flags(kVK_RightShift,shift,10) || down() || flags(kVK_RightShift,shift,10.05) || up()) return false;
     if(flags(0,shift,10) || flags(0,0,10.1)) return false;
-    if(down() || down() || !up() || up()) return false;
-    if(down()) return false;
-    [m cancelShiftTap];
-    if(up()) return false;
-    for(auto other:{NSEventModifierFlagControl,NSEventModifierFlagCommand,
-                    NSEventModifierFlagFunction,NSEventModifierFlagOption}) {
-        if(flags(kVK_Shift,shift|other,10) || flags(kVK_Shift,other,10.1)) return false;
-        if(down() || flags(kVK_Command,shift|other,10.02) || flags(kVK_Command,shift,10.04) || up()) return false;
+    for(UInt16 code:{kVK_Shift,kVK_Control,kVK_RightControl}) {
+        const bool isCtrl=code!=kVK_Shift;
+        const auto mask=isCtrl?ctrl:shift;
+        const UInt16 opposite=isCtrl?(code==kVK_Control?kVK_RightControl:kVK_Control):kVK_RightShift;
+        auto down=[&]{return flags(code,mask,10);};
+        auto up=[&]{return flags(code,0,10.1);};
+        if(up() || down() || !up() || up()) return false;
+        if(down() || !flags(code,0,10.3) || down() || flags(code,0,10.301) || down() || flags(code,0,9.9)) return false;
+        if(down() || down() || !up() || up()) return false;
+        if(down() || flags(code,mask,10.25) || flags(code,0,10.4)) return false;
+        if(down() || flags(opposite,0,10.1)) return false;
+        if(down() || flags(opposite,mask,10.02) || flags(opposite,mask,10.04) || up()) return false;
+        if(flags(opposite,mask,10) || down() || flags(opposite,mask,10.05) || up()) return false;
+        if(down() || flags(opposite,mask,10.02) || flags(code,mask,10.04) || flags(opposite,0,10.1)) return false;
+        if(down()) return false;
+        [m cancelModifierTap];
+        if(up()) return false;
+        if(down()) return false;
+        [m syncSettings];
+        if(up()) return false;
+        for(auto other:{shift,ctrl,NSEventModifierFlagCommand,NSEventModifierFlagFunction,NSEventModifierFlagOption}) {
+            if(other==mask) continue;
+            const UInt16 otherKey=other==shift?kVK_Shift:other==ctrl?kVK_Control:kVK_Command;
+            if(flags(otherKey,other,9.9) || flags(code,mask|other,10) || flags(code,other,10.1) ||
+               flags(otherKey,0,10.15)) return false;
+            if(down() || flags(otherKey,mask|other,10.02) || flags(otherKey,mask,10.04) || up()) return false;
+            if(down() || flags(otherKey,mask|other,10.02) || flags(code,other,10.04) ||
+               flags(otherKey,0,10.1)) return false;
+        }
+        const UInt16 keyCodes[]={kVK_ANSI_A,kVK_ANSI_C,kVK_ANSI_1,kVK_Space,kVK_Return,kVK_LeftArrow,kVK_Escape};
+        for(UInt16 keyCode:keyCodes) {
+            NSEvent *key=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                modifierFlags:mask timestamp:10.04 windowNumber:0 context:nil characters:@"A"
+                charactersIgnoringModifiers:@"a" isARepeat:NO keyCode:keyCode];
+            if(down() || [m observeModifierTap:key] || up()) return false;
+            if(isCtrl && !SQKey(key).empty()) return false;
+        }
+        for(auto type:{NSEventTypeLeftMouseDown,NSEventTypeRightMouseDown,NSEventTypeOtherMouseDown}) {
+            NSEvent *click=[NSEvent mouseEventWithType:type location:NSZeroPoint modifierFlags:mask
+                timestamp:10.04 windowNumber:0 context:nil eventNumber:1 clickCount:1 pressure:1];
+            if(down() || [m observeModifierTap:click] || up()) return false;
+        }
+        if(isCtrl) {
+            if(down()) return false;
+            m.activity++;
+            if(up()) return false;
+        }
+        m.leftShiftEnabled=isCtrl;
+        m.controlEnabled=!isCtrl;
+        if(down() || up()) return false;
+        m.leftShiftEnabled=!isCtrl;
+        m.controlEnabled=isCtrl;
+        if(down() || !up()) return false;
+        m.leftShiftEnabled=m.controlEnabled=YES;
     }
-    const UInt16 keyCodes[]={kVK_ANSI_A,kVK_ANSI_1,kVK_Space,kVK_Return,kVK_LeftArrow,kVK_Escape};
-    for(UInt16 code:keyCodes) {
-        NSEvent *key=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
-            modifierFlags:shift timestamp:10.04 windowNumber:0 context:nil characters:@"A"
-            charactersIgnoringModifiers:@"a" isARepeat:NO keyCode:code];
-        if(down() || [m observeShift:key] || up()) return false;
-    }
-    NSEvent *click=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint
-        modifierFlags:shift timestamp:10.04 windowNumber:0 context:nil eventNumber:1 clickCount:1 pressure:1];
-    if(down() || [m observeShift:click] || up()) return false;
-    m.leftShiftEnabled=NO;
-    if(down() || up()) return false;
-    m.leftShiftEnabled=YES;
-    return !down() && up();
+    return true;
 }
 // Exercise the same US layout that the IMK controller uses. These are local
 // objects for SQKey; no events are posted and the active layout never changes.
@@ -122,13 +157,13 @@ int main(int argc,const char **argv) {
         if(stage=="once") {
             CHECK(testInputModes());
             printf("PASS mode indicator, source, focus, settings, English passthrough and Chinese composition\n");
-            CHECK(testLeftShift());
-            printf("PASS solo left Shift, hold, right Shift, shortcuts, clicks, focus and toggle\n");
+            CHECK(testModifierTaps());
+            printf("PASS solo left Shift and both Controls, holds, overlaps, intercepted shortcuts, clicks, focus and settings\n");
             CHECK(testPunctuationKeys());
             CHECK(SQAttributes(nil,NSColor.labelColor)[NSForegroundColorAttributeName]);
             CHECK(testAssociationSequence());
             printf("PASS isolated model sequence, page turning, punctuation and continuous associations\n");
-            CHECK(s.associations && s.variants && model.leftShiftEnabled);
+            CHECK(s.associations && s.variants && model.leftShiftEnabled && model.controlEnabled);
             printf("PASS macOS US key layout, apostrophe separator, paired single and double quotes\n");
             CHECK(s.phrases.empty() && s.counts.empty() && s.trials.empty());
             type(model,"qojd"); choose(model,"挑"); choose(model,"字");
@@ -158,10 +193,10 @@ int main(int argc,const char **argv) {
             s.extensions=false; s.missing=true; s.associations=false; s.variants=true; [model saveSettings];
         } else if(stage=="reload") {
             CHECK(!s.extensions && s.missing && s.learnPhrases);
-            CHECK(!s.associations && s.variants && !model.leftShiftEnabled);
+            CHECK(!s.associations && s.variants && !model.leftShiftEnabled && model.controlEnabled);
             type(model,"opii"); CHECK(s.choices.front().kind==Kind::Variant);
             [model input:"esc"];
-            model.leftShiftEnabled=YES;
+            model.leftShiftEnabled=YES; model.controlEnabled=NO;
             s.associations=true; s.variants=false; [model saveSettings];
             CHECK(s.phrases.size()==2 && s.counts.size()==4);
             type(model,"qojd"); CHECK(s.choices.front().text=="挑字");
@@ -169,7 +204,8 @@ int main(int argc,const char **argv) {
             CHECK(s.choices.front().text=="提案" && s.phrases.size()==1 && s.counts.size()==4);
             CHECK(s.phrases.count("yrdeqnjd|這樣打字"));
         } else if(stage=="delete-rank") {
-            CHECK(s.associations && !s.variants && model.leftShiftEnabled);
+            CHECK(s.associations && !s.variants && model.leftShiftEnabled && !model.controlEnabled);
+            model.controlEnabled=YES; [model saveSettings];
             type(model,"opii");
             CHECK(std::none_of(s.choices.begin(),s.choices.end(),[](auto &c){return c.kind==Kind::Variant;}));
             [model input:"esc"];
@@ -178,6 +214,7 @@ int main(int argc,const char **argv) {
             [model removeKeys:@[@"qo|挑"] phrases:NO];
             CHECK(s.counts.size()==3 && s.counts.count("jd|字"));
         } else if(stage=="verify") {
+            CHECK(model.leftShiftEnabled && model.controlEnabled);
             CHECK(s.phrases.size()==1 && s.counts.size()==3 && !s.counts.count("qo|挑"));
             CHECK(s.phrases.count("yrdeqnjd|這樣打字"));
             type(model,"ha"); choose(model,"香");
