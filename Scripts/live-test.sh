@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-}" in
-    --interactive|--phrases|--punctuation|--quotes|--associations|--shift) [[ "$#" == 1 ]] || exit 2 ;;
-    *) echo '用法　Scripts/live-test.sh --interactive、--phrases、--punctuation、--quotes、--associations 或 --shift' >&2
+    --interactive|--phrases|--punctuation|--quotes|--associations|--shift|--modifiers) [[ "$#" == 1 ]] || exit 2 ;;
+    *) echo '用法　Scripts/live-test.sh --interactive、--phrases、--punctuation、--quotes、--associations、--shift 或 --modifiers' >&2
        exit 2 ;;
 esac
 export LC_ALL=en_US.UTF-8

@@ -71,59 +71,72 @@ PhraseBook &sharedPhrases() {
 }
 @implementation SQModel {
     BOOL _persist;
-    BOOL _shiftHeld, _shiftArmed;
-    NSTimeInterval _shiftStarted;
+    NSEventModifierFlags _heldModifiers;
+    unsigned short _tapCode; // zero when unarmed
+    NSTimeInterval _tapStarted;
+    uint64_t _controlActivity;
     Counts _temporary;
 }
 - (instancetype)initWithPersistence:(BOOL)persist {
     if((self=[super init])) {
         _persist=persist;
         _leftShiftEnabled=YES;
+        _controlEnabled=YES;
         state=std::make_unique<Session>(SQDictionary(),persist?sharedCounts():_temporary,
                                         persist?&sharedPhrases():nullptr,persist?&sharedTrials():nullptr);
         [self syncSettings];
     }
     return self;
 }
-- (void)cancelShiftTap {
-    _shiftHeld=_shiftArmed=NO;
+- (void)cancelModifierTap {
+    _heldModifiers=0;
+    _tapCode=0;
 }
-- (BOOL)observeShift:(NSEvent *)event {
-    if(!_leftShiftEnabled) { [self cancelShiftTap]; return NO; }
+// AppKit and macOS may handle a Control shortcut before the input method
+// sees the key or click. Compare only aggregate counts at press and release.
+// No event tap, key identities, text or polling.
+- (uint64_t)shortcutEventCount {
+    uint64_t total=0;
+    for(auto type:{kCGEventKeyDown,kCGEventLeftMouseDown,kCGEventRightMouseDown,kCGEventOtherMouseDown})
+        total+=CGEventSourceCounterForEventType(kCGEventSourceStateCombinedSessionState,type);
+    return total;
+}
+- (BOOL)observeModifierTap:(NSEvent *)event {
     if(event.type!=NSEventTypeFlagsChanged) {
-        // Any intermediate key or click disqualifies the entire press.
-        _shiftArmed=NO;
+        _tapCode=0;
         return NO;
     }
-    const auto flags=event.modifierFlags;
-    const BOOL wasHeld=_shiftHeld;
-    _shiftHeld=(flags & NSEventModifierFlagShift)!=0;
-    const auto shortcuts=NSEventModifierFlagOption | NSEventModifierFlagControl |
-                         NSEventModifierFlagCommand | NSEventModifierFlagFunction;
-    // Modifier flags merge both sides. Use the physical key code as well,
-    // and never re-arm while either Shift remains down.
-    if(event.keyCode!=kVK_Shift || (flags & shortcuts)) {
-        _shiftArmed=NO;
+    const auto code=event.keyCode;
+    const BOOL control=code==kVK_Control || code==kVK_RightControl;
+    const auto previous=_heldModifiers;
+    _heldModifiers=event.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagControl |
+        NSEventModifierFlagOption | NSEventModifierFlagCommand | NSEventModifierFlagFunction);
+    if(!(control ? _controlEnabled : code==kVK_Shift && _leftShiftEnabled)) {
+        _tapCode=0;
         return NO;
     }
-    if(_shiftHeld) {
-        if(!wasHeld) {
-            _shiftStarted=event.timestamp;
-            _shiftArmed=YES;
-        }
+    // The flags merge both sides. Arm only from rest and require a matching
+    // physical key on release. Overlapping modifiers cancel the whole chord.
+    const auto expected=control ? NSEventModifierFlagControl : NSEventModifierFlagShift;
+    if(_heldModifiers==expected && !previous) {
+        _tapCode=code;
+        _tapStarted=event.timestamp;
+        if(control) _controlActivity=[self shortcutEventCount];
         return NO;
     }
-    const NSTimeInterval duration=event.timestamp-_shiftStarted;
-    const BOOL toggle=wasHeld && _shiftArmed && duration>=0 && duration<=0.30;
-    _shiftArmed=NO;
-    return toggle;
+    if(_heldModifiers==expected && previous==expected && _tapCode==code) return NO;
+    const BOOL tap=_tapCode==code && previous==expected && !_heldModifiers &&
+        event.timestamp>=_tapStarted && event.timestamp<=_tapStarted+0.30;
+    _tapCode=0;
+    return tap && (!control || _controlActivity==[self shortcutEventCount]);
 }
 - (void)syncSettings {
-    [self cancelShiftTap];
+    [self cancelModifierTap];
     if(!_persist) return;
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
     self.classic=[ud boolForKey:@"ClassicPanel"];
     self.leftShiftEnabled=![ud boolForKey:@"DisableLeftShift"];
+    self.controlEnabled=![ud boolForKey:@"DisableControl"];
     state->spaceSelectsFirst=[ud boolForKey:@"SpaceSelectsFirst"];
     state->learning=![ud boolForKey:@"DisableLearning"];
     state->correction=![ud boolForKey:@"DisableCorrection"];
@@ -141,6 +154,7 @@ PhraseBook &sharedPhrases() {
     NSUserDefaults *ud=NSUserDefaults.standardUserDefaults;
     [ud setBool:self.classic forKey:@"ClassicPanel"];
     [ud setBool:!self.leftShiftEnabled forKey:@"DisableLeftShift"];
+    [ud setBool:!self.controlEnabled forKey:@"DisableControl"];
     [ud setBool:state->spaceSelectsFirst forKey:@"SpaceSelectsFirst"];
     [ud setBool:!state->learning forKey:@"DisableLearning"];
     [ud setBool:!state->correction forKey:@"DisableCorrection"];
